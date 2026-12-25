@@ -1,0 +1,6 @@
+{
+  "name": "ALLOU FOOD",
+  "description": "ALLOU FOOD Management V1.0 — تطبيق شامل لإدارة الإنتاج والمخزون والمبيعات وطباعة الفواتير الحرارية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

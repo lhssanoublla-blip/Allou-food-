@@ -1,0 +1,1341 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ALLOU FOOD Management V1.0</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Cairo -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <!-- Font Awesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            cairo: ['Cairo', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              dark: '#0A4D1A',
+              deep: '#0B4A1B',
+              mid: '#146C2E',
+              bright: '#22A83C',
+              soft: '#EAF5EA',
+              bg: '#F3F7F2',
+              gold: '#F59E0B',
+              orange: '#EA580C',
+              blue: '#1D4ED8',
+              purple: '#9333EA',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    * {
+      font-family: 'Cairo', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background: linear-gradient(135deg, #072d10 0%, #0d461a 45%, #165e26 100%);
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+    }
+
+    /* Hide scrollbars cleanly while keeping scrollability */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    /* Phone frame on desktop, full screen on mobile */
+    .app-shell {
+      width: 100%;
+      min-height: 100vh;
+      background-color: #F3F7F2;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    @media (min-width: 640px) {
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px 12px;
+      }
+      .app-shell {
+        width: 410px;
+        height: 850px;
+        min-height: 850px;
+        border-radius: 42px;
+        box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55), 0 0 0 10px #111813, 0 0 0 12px #2b3c2e;
+        border: 2px solid #0A4D1A;
+      }
+    }
+
+    /* Thermal Receipt 80mm Paper Style */
+    .thermal-paper {
+      font-family: 'Cairo', monospace;
+      background: #fff;
+      color: #111;
+      border-top: 2px dashed #ccc;
+      border-bottom: 2px dashed #ccc;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    @media print {
+      body * {
+        visibility: hidden;
+      }
+      #receiptPrintArea, #receiptPrintArea * {
+        visibility: visible;
+      }
+      #receiptPrintArea {
+        position: fixed;
+        left: 50%;
+        top: 0;
+        transform: translateX(-50%);
+        width: 80mm;
+        box-shadow: none;
+        border: none;
+        padding: 8px;
+      }
+    }
+
+    .fade-in {
+      animation: fadeIn 0.22s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .toast-anim {
+      animation: toastSlide 0.25s ease-out;
+    }
+    @keyframes toastSlide {
+      from { opacity: 0; transform: translate(-50%, -18px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Simulated Mobile Status Bar (Desktop Only) -->
+    <div class="hidden sm:flex items-center justify-between px-7 pt-3 pb-1 bg-brand-dark text-white text-[11px] font-semibold select-none">
+      <span>9:41</span>
+      <div class="w-24 h-4 bg-black rounded-full"></div>
+      <div class="flex items-center gap-1.5">
+        <i class="fa-solid fa-signal"></i>
+        <i class="fa-solid fa-wifi"></i>
+        <i class="fa-solid fa-battery-full"></i>
+      </div>
+    </div>
+
+    <!-- Top App Header -->
+    <header class="bg-gradient-to-l from-brand-dark to-brand-mid text-white px-4 py-3 shadow-md z-20 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2.5">
+        <button id="headerBackBtn" onclick="navigateTo('dashboard')" class="hidden w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+          <i class="fa-solid fa-chevron-right text-sm"></i>
+        </button>
+        <div class="flex items-center gap-2">
+          <!-- ALLOU FOOD Inline SVG Logo Mark -->
+          <div class="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-sm">
+            <svg width="26" height="26" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M18 4C18 4 11 9.5 11 16C11 19.5 13.5 22 18 22C22.5 22 25 19.5 25 16C25 9.5 18 4 18 4Z" fill="#146C2E"/>
+              <path d="M8 14C8 14 14 15.5 17 22C12 22.5 7.5 19.5 8 14Z" fill="#22A83C"/>
+              <path d="M28 14C28 14 22 15.5 19 22C24 22.5 28.5 19.5 28 14Z" fill="#F59E0B"/>
+              <path d="M6 25C10 29.5 26 29.5 30 25C25 32 11 32 6 25Z" fill="#EA580C"/>
+            </svg>
+          </div>
+          <div>
+            <h1 id="headerTitle" class="text-[15px] font-extrabold leading-tight tracking-wide">ALLOU FOOD</h1>
+            <p id="headerSubtitle" class="text-[10px] text-emerald-100 leading-none">إدارة مشروع المويسلي • V1.0</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span id="offlineBadge" class="hidden sm:inline-flex items-center gap-1 bg-white/15 text-[10px] px-2 py-1 rounded-full">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-300"></span>
+          متصل محلياً
+        </span>
+        <button onclick="openNotifications()" class="relative w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center transition">
+          <i class="fa-regular fa-bell text-base"></i>
+          <span id="notifDot" class="absolute top-1.5 left-1.5 w-2 h-2 rounded-full bg-amber-400 border border-brand-dark"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Scrollable Screen Container -->
+    <main id="screenContainer" class="flex-1 overflow-y-auto no-scrollbar pb-24 px-3.5 pt-3.5 bg-brand-bg">
+      <!-- Dynamic Screen Content Rendered Here -->
+    </main>
+
+    <!-- Bottom Navigation Bar (5 Tabs) -->
+    <nav class="absolute bottom-0 left-0 right-0 bg-brand-deep text-emerald-100 px-2 py-1.5 shadow-[0_-4px_20px_rgba(0,0,0,0.18)] z-30 flex items-center justify-around">
+      <button onclick="navigateTo('dashboard')" data-tab="dashboard" class="nav-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-2xl transition w-[20%]">
+        <i class="fa-solid fa-house text-lg mb-0.5"></i>
+        <span class="text-[10px] font-bold">الرئيسية</span>
+      </button>
+      <button onclick="navigateTo('production')" data-tab="production" class="nav-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-2xl transition w-[20%]">
+        <i class="fa-solid fa-industry text-lg mb-0.5"></i>
+        <span class="text-[10px] font-bold">الإنتاج</span>
+      </button>
+      <button onclick="navigateTo('inventory')" data-tab="inventory" class="nav-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-2xl transition w-[20%]">
+        <i class="fa-solid fa-boxes-stacked text-lg mb-0.5"></i>
+        <span class="text-[10px] font-bold">المخزون</span>
+      </button>
+      <button onclick="navigateTo('sales')" data-tab="sales" class="nav-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-2xl transition w-[20%]">
+        <i class="fa-solid fa-cart-shopping text-lg mb-0.5"></i>
+        <span class="text-[10px] font-bold">المبيعات</span>
+      </button>
+      <button onclick="navigateTo('more')" data-tab="more" class="nav-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-2xl transition w-[20%]">
+        <i class="fa-solid fa-ellipsis text-lg mb-0.5"></i>
+        <span class="text-[10px] font-bold">المزيد</span>
+      </button>
+    </nav>
+
+    <!-- Toast Notification Container -->
+    <div id="toastBox" class="hidden fixed top-5 left-1/2 -translate-x-1/2 z-50 toast-anim">
+      <div class="bg-brand-dark text-white px-4 py-2.5 rounded-2xl shadow-xl border border-emerald-400/40 flex items-center gap-2 text-sm font-bold whitespace-nowrap">
+        <i id="toastIcon" class="fa-solid fa-circle-check text-emerald-400"></i>
+        <span id="toastMsg">تم الحفظ بنجاح</span>
+      </div>
+    </div>
+
+    <!-- Modal Overlay (Receipt / Quick Forms / Alerts) -->
+    <div id="modalOverlay" class="hidden fixed inset-0 bg-black/60 backdrop-blur-[2px] z-50 flex items-center justify-center p-4">
+      <div id="modalContent" class="w-full max-w-[380px] max-h-[90vh] overflow-y-auto no-scrollbar rounded-3xl bg-white shadow-2xl p-4 fade-in">
+        <!-- Dynamic Modal Content -->
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /*************************************************************************
+     * 1. INITIAL SEED DATA (Mirrors the provided SQLite Schema)
+     *************************************************************************/
+    const STORAGE_KEY = 'allou_food_app_state_v1';
+
+    function getInitialSeedState() {
+      return {
+        settings: {
+          company_name: 'ALLOU FOOD',
+          currency: 'DH',
+          language: 'ar',
+          platform: 'Android',
+          offline_mode: true,
+          printer_connection: 'Bluetooth',
+          printer_paper_width_mm: 80,
+          printer_device_name: 'POS-80-BT-ALLOU',
+          invoice_footer: 'شكراً لثقتكم في ALLOU FOOD'
+        },
+        roles: [
+          { id: 1, code: 'admin', name_ar: 'مدير النظام', description: 'جميع الصلاحيات', activeUsers: 1 },
+          { id: 2, code: 'manager', name_ar: 'مدير الشركة', description: 'الإدارة والتقارير', activeUsers: 1 },
+          { id: 3, code: 'production', name_ar: 'مسؤول الإنتاج', description: 'الإنتاج والوصفات', activeUsers: 2 },
+          { id: 4, code: 'warehouse', name_ar: 'مسؤول المخزون', description: 'المواد الأولية والمنتجات', activeUsers: 2 },
+          { id: 5, code: 'sales', name_ar: 'مسؤول المبيعات', description: 'الزبناء والفواتير', activeUsers: 3 }
+        ],
+        rawMaterials: [
+          { id: 1, code: 'RM-OATS', name_ar: 'شوفان عادي', name_fr: "Flocons d'avoine", unit: 'Kg', purchase_cost_dh: 11.5, current_stock: 250, minimum_stock: 100, icon: '🌾' },
+          { id: 2, code: 'RM-FLAX', name_ar: 'كتان', name_fr: 'Graines de lin', unit: 'Kg', purchase_cost_dh: 22.0, current_stock: 100, minimum_stock: 40, icon: '🫘' },
+          { id: 3, code: 'RM-RAISIN', name_ar: 'زبيب', name_fr: 'Raisins secs', unit: 'Kg', purchase_cost_dh: 38.0, current_stock: 120, minimum_stock: 50, icon: '🍇' },
+          { id: 4, code: 'RM-ALMOND', name_ar: 'لوز', name_fr: 'Amandes', unit: 'Kg', purchase_cost_dh: 85.0, current_stock: 80, minimum_stock: 90, icon: '🌰' }, // Low stock alert example
+          { id: 5, code: 'RM-CORN', name_ar: 'كورن فليكس', name_fr: 'Corn Flakes', unit: 'Kg', purchase_cost_dh: 24.0, current_stock: 200, minimum_stock: 60, icon: '🌽' }
+        ],
+        products: [
+          { id: 1, sku: 'MUS-500-SEC', name_ar: 'مويسلي بالفواكه الجافة 500غ', name_fr: 'Muesli Fruits Secs', category: 'المويسلي', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 22.90, retail_price_dh: 28.00, stock: 1240, icon: '🥣' },
+          { id: 2, sku: 'MUS-500-ROUGE', name_ar: 'مويسلي بالفواكه الحمراء 500غ', name_fr: 'Muesli Fruits Rouges', category: 'المويسلي', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 22.90, retail_price_dh: 29.00, stock: 980, icon: '🍓' },
+          { id: 3, sku: 'GRA-500-SEC', name_ar: 'كرانولا بالفواكه الجافة 500غ', name_fr: 'Granola Fruits Secs', category: 'الكرانولا', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 25.50, retail_price_dh: 32.00, stock: 1050, icon: '🥜' },
+          { id: 4, sku: 'GRA-500-ROUGE', name_ar: 'كرانولا بالفواكه الحمراء 500غ', name_fr: 'Granola Fruits Rouges', category: 'الكرانولا', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 26.00, retail_price_dh: 33.00, stock: 860, icon: '🍒' },
+          { id: 5, sku: 'OAT-500-GROS', name_ar: 'رقائق الشوفان الغليظ 500غ', name_fr: "Flocons d'avoine gros", category: 'الشوفان', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 13.50, retail_price_dh: 17.00, stock: 1320, icon: '🌾' },
+          { id: 6, sku: 'OAT-500-FINS', name_ar: 'رقائق الشوفان الرقيق 500غ', name_fr: "Flocons d'avoine fins", category: 'الشوفان', net_weight_g: 500, sale_unit: 'علبة', wholesale_price_dh: 13.50, retail_price_dh: 17.00, stock: 1140, icon: '🥣' },
+          { id: 7, sku: 'CORN-450', name_ar: 'كورن فليكس 450غ', name_fr: 'Corn Flakes', category: 'منتجات الذرة', net_weight_g: 450, sale_unit: 'علبة', wholesale_price_dh: 18.00, retail_price_dh: 22.00, stock: 950, icon: '🌽' },
+          { id: 8, sku: 'MUS-GRA-900', name_ar: 'مويسلي كرانولا 900غ', name_fr: 'Muesli Granola 900g', category: 'المويسلي', net_weight_g: 900, sale_unit: 'كيس', wholesale_price_dh: 38.00, retail_price_dh: 45.00, stock: 700, icon: '🛍️' }
+        ],
+        customers: [
+          { id: 1, name: 'محل النور', city: 'طنجة', phone: '0661-234567', type: 'grossiste' },
+          { id: 2, name: 'سوق البركة', city: 'تطوان', phone: '0662-987654', type: 'grossiste' },
+          { id: 3, name: 'ميني ماركت الأمل', city: 'طنجة - بني مكادة', phone: '0670-445566', type: 'detail' },
+          { id: 4, name: 'متجر الخيرات البيو', city: 'الرباط', phone: '0655-112233', type: 'grossiste' }
+        ],
+        kpis: {
+          salesToday: 24750,
+          productionToday: 1000,
+          netProfit: 67800
+        },
+        weeklySales: [10500, 14200, 19800, 26400, 18900, 24750], // الإثنين -> السبت
+        productionBatches: [
+          {
+            id: 101,
+            batch_code: 'BATCH-2026-041',
+            product_id: 1,
+            product_name: 'Muesli Fruits Secs',
+            quantity: 500,
+            unit: 'Kg',
+            materials: ['شوفان عادي', 'زبيب', 'لوز'],
+            notes: 'دفعة صباحية بجودة ممتازة',
+            date: '2026-12-20 08:30'
+          },
+          {
+            id: 102,
+            batch_code: 'BATCH-2026-042',
+            product_id: 2,
+            product_name: 'Muesli Fruits Rouges',
+            quantity: 500,
+            unit: 'Kg',
+            materials: ['شوفان عادي', 'كتان'],
+            notes: 'تغليف 500غ جاهز للشحن',
+            date: '2026-12-20 11:15'
+          }
+        ],
+        invoices: [
+          {
+            id: 1,
+            invoice_number: 'INV-2026-1001',
+            customer_name: 'محل النور',
+            date: '2026-12-20 09:45',
+            items: [
+              { product_id: 1, name_fr: 'Muesli Fruits Secs', qty: 10, price: 22.90, total: 229.00 },
+              { product_id: 2, name_fr: 'Muesli Fruits Rouges', qty: 10, price: 22.90, total: 229.00 }
+            ],
+            total_dh: 458.00,
+            payment_method: 'cash'
+          }
+        ],
+        syncQueueCount: 3
+      };
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return getInitialSeedState();
+        return JSON.parse(raw);
+      } catch (e) {
+        console.error('Error loading state:', e);
+        return getInitialSeedState();
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {
+        console.error('Error saving state:', e);
+      }
+    }
+
+    let state = loadState();
+    let currentScreen = 'dashboard';
+    let inventoryTab = 'raw'; // 'raw' | 'products'
+    let salesTab = 'new'; // 'new' | 'history'
+    let selectedCustomerId = 1;
+    let cart = { 1: 1, 2: 1 }; // Default matches screenshot (1x Fruits Secs + 1x Fruits Rouges = 45.80 DH)
+    let customerSearch = '';
+    let selectedRawMaterialsForBatch = ['شوفان عادي', 'زبيب'];
+    let salesChartInstance = null;
+
+    /*************************************************************************
+     * 2. UI UTILITIES (Formatting, Toast, Modals)
+     *************************************************************************/
+    function formatNum(num) {
+      return Number(num).toLocaleString('en-US').replace(/,/g, ' ');
+    }
+
+    function formatDH(num) {
+      return Number(num).toFixed(2) + ' DH';
+    }
+
+    function getTotalProductStock() {
+      return state.products.reduce((sum, p) => sum + Number(p.stock || 0), 0);
+    }
+
+    function getLowStockCount() {
+      return state.rawMaterials.filter(m => m.current_stock <= m.minimum_stock).length;
+    }
+
+    function showToast(msg, icon = 'fa-circle-check', colorClass = 'text-emerald-400') {
+      const box = document.getElementById('toastBox');
+      const iconEl = document.getElementById('toastIcon');
+      const msgEl = document.getElementById('toastMsg');
+      iconEl.className = `fa-solid ${icon} ${colorClass}`;
+      msgEl.textContent = msg;
+      box.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        box.classList.add('hidden');
+      }, 2600);
+    }
+
+    function openModal(html) {
+      const overlay = document.getElementById('modalOverlay');
+      const content = document.getElementById('modalContent');
+      content.innerHTML = html;
+      overlay.classList.remove('hidden');
+      overlay.onclick = (e) => {
+        if (e.target === overlay) closeModal();
+      };
+    }
+
+    function closeModal() {
+      document.getElementById('modalOverlay').classList.add('hidden');
+    }
+
+    function openNotifications() {
+      const lowItems = state.rawMaterials.filter(m => m.current_stock <= m.minimum_stock);
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-base font-extrabold text-brand-dark flex items-center gap-2">
+            <i class="fa-regular fa-bell text-amber-500"></i>
+            التنبيهات والإشعارات
+          </h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-2.5 text-sm">
+          ${lowItems.length > 0 ? lowItems.map(m => `
+            <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-2.5">
+              <span class="text-xl">${m.icon}</span>
+              <div>
+                <p class="font-bold text-amber-900">تنبيه مخزون منخفض: ${m.name_ar}</p>
+                <p class="text-xs text-amber-700">المتوفر: ${m.current_stock} ${m.unit} (الحد الأدنى: ${m.minimum_stock} ${m.unit})</p>
+              </div>
+            </div>
+          `).join('') : `<p class="text-center text-gray-500 py-4">لا توجد تنبيهات مخزون حالياً.</p>`}
+          <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5">
+            <i class="fa-solid fa-cloud-arrow-up text-emerald-600 mt-1"></i>
+            <div>
+              <p class="font-bold text-emerald-900">المزامنة المحلية (Offline Mode)</p>
+              <p class="text-xs text-emerald-700">يوجد ${state.syncQueueCount} عمليات في انتظار المزامنة مع السحابة.</p>
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    /*************************************************************************
+     * 3. NAVIGATION & HEADER CONTROL
+     *************************************************************************/
+    const screenMeta = {
+      dashboard: { title: 'ALLOU FOOD', subtitle: 'إدارة مشروع المويسلي • V1.0', back: false },
+      production: { title: 'الإنتاج', subtitle: 'تسجيل دفعات الإنتاج اليومية', back: true },
+      inventory: { title: 'المخزون', subtitle: 'المواد الأولية والمنتجات الجاهزة', back: true },
+      sales: { title: 'المبيعات', subtitle: 'إصدار الفواتير والطباعة الحرارية', back: true },
+      more: { title: 'المزيد', subtitle: 'التقارير، الصلاحيات وإعدادات الطابعة', back: true }
+    };
+
+    function navigateTo(screen) {
+      currentScreen = screen;
+      const meta = screenMeta[screen];
+      document.getElementById('headerTitle').textContent = meta.title;
+      document.getElementById('headerSubtitle').textContent = meta.subtitle;
+      const backBtn = document.getElementById('headerBackBtn');
+      if (meta.back) backBtn.classList.remove('hidden');
+      else backBtn.classList.add('hidden');
+
+      // Update bottom nav active state
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        if (btn.dataset.tab === screen) {
+          btn.classList.add('bg-white/20', 'text-white', 'scale-105');
+          btn.classList.remove('text-emerald-200');
+        } else {
+          btn.classList.remove('bg-white/20', 'text-white', 'scale-105');
+          btn.classList.add('text-emerald-200');
+        }
+      });
+
+      renderScreen();
+    }
+
+    function renderScreen() {
+      const container = document.getElementById('screenContainer');
+      container.scrollTop = 0;
+
+      if (currentScreen === 'dashboard') renderDashboard(container);
+      else if (currentScreen === 'production') renderProduction(container);
+      else if (currentScreen === 'inventory') renderInventory(container);
+      else if (currentScreen === 'sales') renderSales(container);
+      else if (currentScreen === 'more') renderMore(container);
+    }
+
+    /*************************************************************************
+     * 4. SCREEN 1: DASHBOARD (الرئيسية)
+     *************************************************************************/
+    function renderDashboard(container) {
+      const totalStock = getTotalProductStock();
+      const lowStockCount = getLowStockCount();
+
+      container.innerHTML = `
+        <div class="fade-in space-y-3.5">
+          <!-- Greeting Card -->
+          <div class="bg-white rounded-3xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between">
+            <div>
+              <p class="text-xs text-gray-500 font-semibold">مرحباً بك</p>
+              <h2 class="text-lg font-extrabold text-brand-dark">مدير الشركة</h2>
+              <span class="inline-flex items-center gap-1 mt-1 text-[10px] font-bold bg-emerald-50 text-brand-mid px-2 py-0.5 rounded-full">
+                <i class="fa-solid fa-circle-check text-emerald-500"></i>
+                النظام جاهز للعمل
+              </span>
+            </div>
+            <div class="w-12 h-12 rounded-2xl bg-brand-soft flex items-center justify-center text-brand-dark text-xl shadow-inner border border-emerald-200">
+              <i class="fa-solid fa-user-tie"></i>
+            </div>
+          </div>
+
+          <!-- 2x2 KPI Cards -->
+          <div class="grid grid-cols-2 gap-3">
+            <!-- Sales Today (Green) -->
+            <div onclick="navigateTo('sales')" class="cursor-pointer bg-gradient-to-br from-[#22A83C] to-[#146C2E] text-white rounded-3xl p-3.5 shadow-md active:scale-95 transition">
+              <div class="flex items-center justify-between mb-2">
+                <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <i class="fa-solid fa-chart-line text-lg"></i>
+                </div>
+                <span class="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">اليوم</span>
+              </div>
+              <p class="text-xs text-emerald-100 font-semibold">المبيعات اليوم</p>
+              <p class="text-lg font-extrabold mt-0.5" dir="ltr">${formatNum(state.kpis.salesToday)} DH</p>
+            </div>
+
+            <!-- Production Today (Gold/Orange) -->
+            <div onclick="navigateTo('production')" class="cursor-pointer bg-gradient-to-br from-[#F59E0B] to-[#EA580C] text-white rounded-3xl p-3.5 shadow-md active:scale-95 transition">
+              <div class="flex items-center justify-between mb-2">
+                <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <i class="fa-solid fa-industry text-lg"></i>
+                </div>
+                <span class="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">دفعات: ${state.productionBatches.length}</span>
+              </div>
+              <p class="text-xs text-amber-50 font-semibold">الإنتاج اليوم</p>
+              <p class="text-lg font-extrabold mt-0.5" dir="ltr">${formatNum(state.kpis.productionToday)} Kg</p>
+            </div>
+
+            <!-- Total Stock (Blue) -->
+            <div onclick="navigateTo('inventory')" class="cursor-pointer bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white rounded-3xl p-3.5 shadow-md active:scale-95 transition">
+              <div class="flex items-center justify-between mb-2">
+                <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <i class="fa-solid fa-boxes-stacked text-lg"></i>
+                </div>
+                ${lowStockCount > 0 ? `<span class="text-[10px] bg-amber-400 text-amber-950 px-2 py-0.5 rounded-full font-extrabold">تنبيه ${lowStockCount}</span>` : `<span class="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">متوفر</span>`}
+              </div>
+              <p class="text-xs text-blue-100 font-semibold">المخزون الجاهز</p>
+              <p class="text-lg font-extrabold mt-0.5" dir="ltr">${formatNum(totalStock)}</p>
+            </div>
+
+            <!-- Net Profit (Purple) -->
+            <div onclick="navigateTo('more')" class="cursor-pointer bg-gradient-to-br from-[#A855F7] to-[#7E22CE] text-white rounded-3xl p-3.5 shadow-md active:scale-95 transition">
+              <div class="flex items-center justify-between mb-2">
+                <div class="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center">
+                  <i class="fa-solid fa-coins text-lg"></i>
+                </div>
+                <span class="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">صافي</span>
+              </div>
+              <p class="text-xs text-purple-100 font-semibold">الأرباح الصافية</p>
+              <p class="text-lg font-extrabold mt-0.5" dir="ltr">${formatNum(state.kpis.netProfit)} DH</p>
+            </div>
+          </div>
+
+          <!-- Weekly Sales Chart -->
+          <div class="bg-white rounded-3xl p-4 shadow-sm border border-emerald-100">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="text-sm font-extrabold text-brand-dark">مخطط المبيعات</h3>
+                <p class="text-[11px] text-gray-500">الأداء الأسبوعي (درهم مغربي)</p>
+              </div>
+              <span class="bg-brand-soft text-brand-dark text-[11px] font-bold px-2.5 py-1 rounded-xl border border-emerald-200">
+                <i class="fa-regular fa-calendar ml-1"></i>هذا الأسبوع
+              </span>
+            </div>
+            <div class="h-44 w-full">
+              <canvas id="weeklySalesChart"></canvas>
+            </div>
+          </div>
+
+          <!-- Quick Action Pills -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <button onclick="navigateTo('sales')" class="bg-brand-dark text-white rounded-2xl py-3 px-3 text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-95 transition">
+              <i class="fa-solid fa-plus-circle text-emerald-300"></i>
+              فاتورة جديدة
+            </button>
+            <button onclick="navigateTo('production')" class="bg-white text-brand-dark border border-emerald-200 rounded-2xl py-3 px-3 text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-95 transition">
+              <i class="fa-solid fa-industry text-amber-500"></i>
+              تسجيل إنتاج
+            </button>
+          </div>
+        </div>
+      `;
+
+      // Draw Chart.js line chart
+      setTimeout(() => {
+        const ctx = document.getElementById('weeklySalesChart');
+        if (!ctx) return;
+        if (salesChartInstance) salesChartInstance.destroy();
+
+        salesChartInstance = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: ['الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'],
+            datasets: [{
+              label: 'المبيعات (DH)',
+              data: state.weeklySales,
+              borderColor: '#146C2E',
+              backgroundColor: 'rgba(34, 168, 60, 0.14)',
+              borderWidth: 3,
+              pointBackgroundColor: '#22A83C',
+              pointBorderColor: '#FFFFFF',
+              pointBorderWidth: 2,
+              pointRadius: 5,
+              fill: true,
+              tension: 0.35
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => `${formatNum(ctx.parsed.y)} DH`
+                }
+              }
+            },
+            scales: {
+              y: {
+                beginAtZero: true,
+                grid: { color: 'rgba(0,0,0,0.05)' },
+                ticks: {
+                  font: { family: 'Cairo', size: 10 },
+                  callback: (v) => (v / 1000) + 'k'
+                }
+              },
+              x: {
+                grid: { display: false },
+                ticks: { font: { family: 'Cairo', size: 10, weight: 'bold' } }
+              }
+            }
+          }
+        });
+      }, 50);
+    }
+
+    /*************************************************************************
+     * 5. SCREEN 2: PRODUCTION (الإنتاج)
+     *************************************************************************/
+    function toggleBatchMaterial(name) {
+      if (selectedRawMaterialsForBatch.includes(name)) {
+        selectedRawMaterialsForBatch = selectedRawMaterialsForBatch.filter(n => n !== name);
+      } else {
+        selectedRawMaterialsForBatch.push(name);
+      }
+      renderProduction(document.getElementById('screenContainer'));
+    }
+
+    function saveProductionBatch(e) {
+      e.preventDefault();
+      const prodId = Number(document.getElementById('prodSelect').value);
+      const qty = Number(document.getElementById('prodQty').value);
+      const unit = document.getElementById('prodUnit').value;
+      const notes = document.getElementById('prodNotes').value.trim();
+
+      if (!qty || qty <= 0) {
+        showToast('المرجو إدخال كمية صحيحة', 'fa-triangle-exclamation', 'text-amber-400');
+        return;
+      }
+
+      const product = state.products.find(p => p.id === prodId);
+      if (!product) return;
+
+      // Update product stock & KPIs
+      product.stock += qty;
+      state.kpis.productionToday += qty;
+      state.syncQueueCount += 1;
+
+      const now = new Date();
+      const dateStr = now.toISOString().slice(0, 16).replace('T', ' ');
+      const newBatch = {
+        id: Date.now(),
+        batch_code: `BATCH-2026-0${state.productionBatches.length + 43}`,
+        product_id: product.id,
+        product_name: product.name_fr,
+        quantity: qty,
+        unit: unit,
+        materials: [...selectedRawMaterialsForBatch],
+        notes: notes || 'دفعة إنتاج مسجلة عبر التطبيق',
+        date: dateStr
+      };
+
+      state.productionBatches.unshift(newBatch);
+      saveState();
+
+      showToast(`تم تسجيل ${qty} ${unit} من ${product.name_fr}`);
+      renderProduction(document.getElementById('screenContainer'));
+    }
+
+    function renderProduction(container) {
+      container.innerHTML = `
+        <div class="fade-in space-y-3.5">
+          <!-- Add Production Form Card -->
+          <div class="bg-white rounded-3xl p-4 shadow-sm border border-emerald-100">
+            <div class="bg-emerald-100/80 text-brand-dark rounded-2xl py-2.5 px-3 flex items-center justify-center gap-2 font-extrabold text-sm mb-4">
+              <i class="fa-solid fa-circle-plus text-brand-mid text-base"></i>
+              إضافة عملية إنتاج
+            </div>
+
+            <form onsubmit="saveProductionBatch(event)" class="space-y-3.5">
+              <div>
+                <label class="block text-xs font-bold text-gray-700 mb-1.5">المنتج</label>
+                <select id="prodSelect" class="w-full bg-brand-bg border border-emerald-200 rounded-2xl px-3 py-2.5 text-sm font-bold text-brand-dark focus:outline-none focus:ring-2 focus:ring-brand-bright">
+                  ${state.products.map(p => `<option value="${p.id}">${p.icon} ${p.name_fr} (${p.name_ar})</option>`).join('')}
+                </select>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2">
+                <div class="col-span-2">
+                  <label class="block text-xs font-bold text-gray-700 mb-1.5">الكمية المنتجة</label>
+                  <input id="prodQty" type="number" min="1" value="500" class="w-full bg-brand-bg border border-emerald-200 rounded-2xl px-3 py-2.5 text-sm font-extrabold text-brand-dark focus:outline-none focus:ring-2 focus:ring-brand-bright" dir="ltr" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-gray-700 mb-1.5">الوحدة</label>
+                  <select id="prodUnit" class="w-full bg-brand-bg border border-emerald-200 rounded-2xl px-2 py-2.5 text-sm font-bold text-brand-dark">
+                    <option value="Kg">Kg</option>
+                    <option value="علبة">علبة</option>
+                    <option value="كيس">كيس</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold text-gray-700 mb-1.5">المواد المستعملة</label>
+                <div class="flex flex-wrap gap-1.5">
+                  ${state.rawMaterials.map(m => {
+                    const active = selectedRawMaterialsForBatch.includes(m.name_ar);
+                    return `
+                      <button type="button" onclick="toggleBatchMaterial('${m.name_ar}')" class="text-xs px-2.5 py-1.5 rounded-xl font-bold border transition flex items-center gap-1 ${active ? 'bg-brand-dark text-white border-brand-dark shadow-sm' : 'bg-brand-bg text-gray-700 border-emerald-200'}">
+                        <span>${m.icon}</span>
+                        <span>${m.name_ar}</span>
+                        ${active ? '<i class="fa-solid fa-check text-[10px]"></i>' : ''}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold text-gray-700 mb-1.5">ملاحظات (اختياري)</label>
+                <input id="prodNotes" type="text" placeholder="أضف ملاحظة حول الجودة أو الدفعة..." class="w-full bg-brand-bg border border-emerald-200 rounded-2xl px-3 py-2.5 text-xs font-semibold text-gray-700 focus:outline-none focus:ring-2 focus:ring-brand-bright" />
+              </div>
+
+              <button type="submit" class="w-full bg-gradient-to-l from-brand-dark to-brand-mid text-white font-extrabold py-3 rounded-2xl shadow-md hover:opacity-95 active:scale-[0.98] transition flex items-center justify-center gap-2 text-sm">
+                <i class="fa-solid fa-check"></i>
+                حفظ العملية
+              </button>
+            </form>
+          </div>
+
+          <!-- Recent Production Batches -->
+          <div class="space-y-2">
+            <h3 class="text-sm font-extrabold text-brand-dark px-1 flex items-center justify-between">
+              <span>آخر دفعات الإنتاج</span>
+              <span class="text-[11px] bg-emerald-100 text-brand-dark px-2 py-0.5 rounded-full">${state.productionBatches.length}</span>
+            </h3>
+            ${state.productionBatches.map(b => `
+              <div class="bg-white rounded-2xl p-3 shadow-sm border border-emerald-100 flex items-center justify-between">
+                <div class="space-y-0.5">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[10px] font-extrabold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-lg" dir="ltr">${b.batch_code}</span>
+                    <span class="text-[10px] text-gray-400" dir="ltr">${b.date}</span>
+                  </div>
+                  <p class="text-sm font-extrabold text-brand-dark">${b.product_name}</p>
+                  <p class="text-[11px] text-gray-500">${b.materials.join(' • ')}</p>
+                </div>
+                <div class="text-left bg-brand-soft px-3 py-1.5 rounded-xl border border-emerald-200">
+                  <p class="text-sm font-extrabold text-brand-dark" dir="ltr">+${b.quantity}</p>
+                  <p class="text-[10px] text-brand-mid font-bold">${b.unit}</p>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    /*************************************************************************
+     * 6. SCREEN 3: INVENTORY (المخزون)
+     *************************************************************************/
+    function setInventoryTab(tab) {
+      inventoryTab = tab;
+      renderInventory(document.getElementById('screenContainer'));
+    }
+
+    function openAdjustStockModal(type, id) {
+      const item = type === 'raw'
+        ? state.rawMaterials.find(m => m.id === id)
+        : state.products.find(p => p.id === id);
+      if (!item) return;
+
+      const currentQty = type === 'raw' ? item.current_stock : item.stock;
+      const unit = type === 'raw' ? item.unit : item.sale_unit;
+
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-sm font-extrabold text-brand-dark">تعديل المخزون: ${item.name_ar}</h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <p class="text-xs text-gray-500 mb-3">الكمية الحالية: <strong class="text-brand-dark">${currentQty} ${unit}</strong></p>
+        <div class="space-y-3">
+          <input id="adjustQtyInput" type="number" value="50" min="1" class="w-full border border-emerald-200 bg-brand-bg rounded-2xl px-3 py-2.5 text-center font-extrabold text-lg text-brand-dark" dir="ltr" />
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="applyStockAdjustment('${type}', ${id}, 1)" class="bg-brand-mid text-white py-2.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-plus"></i> إضافة
+            </button>
+            <button onclick="applyStockAdjustment('${type}', ${id}, -1)" class="bg-orange-600 text-white py-2.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5">
+              <i class="fa-solid fa-minus"></i> سحب
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function applyStockAdjustment(type, id, sign) {
+      const amount = Number(document.getElementById('adjustQtyInput').value);
+      if (!amount || amount <= 0) return;
+
+      if (type === 'raw') {
+        const item = state.rawMaterials.find(m => m.id === id);
+        item.current_stock = Math.max(0, item.current_stock + sign * amount);
+      } else {
+        const item = state.products.find(p => p.id === id);
+        item.stock = Math.max(0, item.stock + sign * amount);
+      }
+
+      state.syncQueueCount += 1;
+      saveState();
+      closeModal();
+      showToast('تم تحديث كمية المخزون بنجاح');
+      renderInventory(document.getElementById('screenContainer'));
+    }
+
+    function renderInventory(container) {
+      container.innerHTML = `
+        <div class="fade-in space-y-3.5">
+          <!-- Segmented Tabs -->
+          <div class="bg-white p-1 rounded-2xl shadow-sm border border-emerald-100 grid grid-cols-2 gap-1">
+            <button onclick="setInventoryTab('raw')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${inventoryTab === 'raw' ? 'bg-brand-dark text-white shadow' : 'text-gray-600 hover:bg-brand-bg'}">
+              المواد الأولية (${state.rawMaterials.length})
+            </button>
+            <button onclick="setInventoryTab('products')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${inventoryTab === 'products' ? 'bg-brand-dark text-white shadow' : 'text-gray-600 hover:bg-brand-bg'}">
+              المنتجات الجاهزة (${state.products.length})
+            </button>
+          </div>
+
+          ${inventoryTab === 'raw' ? `
+            <div class="space-y-2.5">
+              ${state.rawMaterials.map(m => {
+                const isLow = m.current_stock <= m.minimum_stock;
+                return `
+                  <div onclick="openAdjustStockModal('raw', ${m.id})" class="cursor-pointer bg-white rounded-3xl p-3.5 shadow-sm border ${isLow ? 'border-amber-300 bg-amber-50/40' : 'border-emerald-100'} flex items-center justify-between active:scale-[0.99] transition">
+                    <div class="flex items-center gap-3">
+                      <div class="w-12 h-12 rounded-2xl bg-brand-soft flex items-center justify-center text-2xl border border-emerald-100">${m.icon}</div>
+                      <div>
+                        <p class="text-sm font-extrabold text-brand-dark">${m.name_ar}</p>
+                        <p class="text-[11px] text-gray-500">${m.name_fr}</p>
+                        ${isLow ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full mt-0.5"><i class="fa-solid fa-triangle-exclamation"></i>مخزون منخفض</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="text-left">
+                      <p class="text-base font-extrabold ${isLow ? 'text-amber-700' : 'text-brand-dark'}" dir="ltr">${formatNum(m.current_stock)} ${m.unit}</p>
+                      <p class="text-[10px] text-emerald-600 font-bold">اضغط للتعديل <i class="fa-solid fa-chevron-left text-[9px]"></i></p>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : `
+            <div class="space-y-2.5">
+              ${state.products.map(p => `
+                <div onclick="openAdjustStockModal('product', ${p.id})" class="cursor-pointer bg-white rounded-3xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+                  <div class="flex items-center gap-3">
+                    <div class="w-12 h-12 rounded-2xl bg-brand-soft flex items-center justify-center text-2xl border border-emerald-100">${p.icon}</div>
+                    <div>
+                      <p class="text-sm font-extrabold text-brand-dark leading-snug">${p.name_ar}</p>
+                      <p class="text-[10px] text-gray-400 font-bold" dir="ltr">${p.sku} • ${p.net_weight_g}g</p>
+                      <p class="text-[11px] font-bold text-brand-mid">${formatDH(p.wholesale_price_dh)} / ${p.sale_unit}</p>
+                    </div>
+                  </div>
+                  <div class="text-left bg-brand-soft px-3 py-1.5 rounded-2xl border border-emerald-200">
+                    <p class="text-sm font-extrabold text-brand-dark" dir="ltr">${formatNum(p.stock)}</p>
+                    <p class="text-[10px] text-brand-mid font-bold">${p.sale_unit}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    /*************************************************************************
+     * 7. SCREEN 4: SALES / POS (المبيعات) + 80mm RECEIPT
+     *************************************************************************/
+    function setSalesTab(tab) {
+      salesTab = tab;
+      renderSales(document.getElementById('screenContainer'));
+    }
+
+    function updateCartQty(productId, delta) {
+      const current = cart[productId] || 0;
+      const next = Math.max(0, current + delta);
+      if (next === 0) delete cart[productId];
+      else cart[productId] = next;
+      renderSales(document.getElementById('screenContainer'));
+    }
+
+    function getCartTotal() {
+      return Object.entries(cart).reduce((sum, [pid, qty]) => {
+        const p = state.products.find(x => x.id === Number(pid));
+        return sum + (p ? p.wholesale_price_dh * qty : 0);
+      }, 0);
+    }
+
+    function issueInvoice() {
+      const items = Object.entries(cart).map(([pid, qty]) => {
+        const p = state.products.find(x => x.id === Number(pid));
+        return {
+          product_id: p.id,
+          name_fr: p.name_fr,
+          name_ar: p.name_ar,
+          qty: qty,
+          price: p.wholesale_price_dh,
+          total: p.wholesale_price_dh * qty
+        };
+      });
+
+      if (items.length === 0) {
+        showToast('المرجو اختيار منتج واحد على الأقل', 'fa-triangle-exclamation', 'text-amber-400');
+        return;
+      }
+
+      const customer = state.customers.find(c => c.id === Number(selectedCustomerId)) || state.customers[0];
+      const total = items.reduce((s, i) => s + i.total, 0);
+      const now = new Date();
+      const dateStr = now.toISOString().slice(0, 16).replace('T', ' ');
+      const invNum = `INV-2026-${1001 + state.invoices.length}`;
+
+      // Deduct stock & update KPIs
+      items.forEach(item => {
+        const prod = state.products.find(p => p.id === item.product_id);
+        if (prod) prod.stock = Math.max(0, prod.stock - item.qty);
+      });
+      state.kpis.salesToday = Math.round((state.kpis.salesToday + total) * 100) / 100;
+      state.weeklySales[state.weeklySales.length - 1] = state.kpis.salesToday;
+      state.syncQueueCount += 1;
+
+      const invoice = {
+        id: Date.now(),
+        invoice_number: invNum,
+        customer_name: customer.name,
+        customer_phone: customer.phone || '',
+        date: dateStr,
+        items: items,
+        total_dh: total,
+        payment_method: 'cash'
+      };
+
+      state.invoices.unshift(invoice);
+      cart = {};
+      saveState();
+
+      showReceiptModal(invoice);
+      renderSales(document.getElementById('screenContainer'));
+    }
+
+    function showReceiptModal(inv) {
+      openModal(`
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-extrabold text-brand-dark flex items-center gap-1.5">
+            <i class="fa-brands fa-bluetooth-b text-blue-600"></i>
+            معاينة طابعة Bluetooth (${state.settings.printer_paper_width_mm}mm)
+          </span>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <!-- Realistic 80mm Thermal Receipt -->
+        <div id="receiptPrintArea" class="thermal-paper rounded-xl p-4 text-center text-xs space-y-2.5">
+          <div>
+            <h2 class="text-lg font-black tracking-wider text-black">ALLOU FOOD</h2>
+            <p class="text-[10px] text-gray-600">Votre partenaire pour une gestion intelligente</p>
+            <p class="text-[10px] text-gray-500">طنجة، المغرب</p>
+          </div>
+
+          <div class="border-t border-b border-dashed border-gray-400 py-2 text-right space-y-1 text-[11px]">
+            <div class="flex justify-between"><span>رقم الفاتورة:</span><strong dir="ltr">${inv.invoice_number}</strong></div>
+            <div class="flex justify-between"><span>التاريخ:</span><strong dir="ltr">${inv.date}</strong></div>
+            <div class="flex justify-between"><span>الزبون:</span><strong>${inv.customer_name}</strong></div>
+          </div>
+
+          <table class="w-full text-right text-[11px]">
+            <thead>
+              <tr class="border-b border-gray-300 text-gray-600">
+                <th class="pb-1">المنتج</th>
+                <th class="pb-1 text-center">الكمية</th>
+                <th class="pb-1 text-left">المجموع</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-dotted divide-gray-200">
+              ${inv.items.map(item => `
+                <tr>
+                  <td class="py-1.5 font-bold">${item.name_fr}</td>
+                  <td class="py-1.5 text-center">${item.qty}</td>
+                  <td class="py-1.5 text-left font-bold" dir="ltr">${formatDH(item.total)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+
+          <div class="border-t-2 border-dashed border-gray-400 pt-2 flex items-center justify-between text-sm font-black">
+            <span>المجموع الإجمالي:</span>
+            <span dir="ltr">${formatDH(inv.total_dh)}</span>
+          </div>
+
+          <div class="pt-2 text-[11px] font-bold text-gray-700">
+            <p>${state.settings.invoice_footer}</p>
+            <p class="text-[9px] text-gray-400 mt-1" dir="ltr">*** ALLOU FOOD Management V1.0 ***</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <button onclick="window.print()" class="bg-brand-dark text-white py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow">
+            <i class="fa-solid fa-print"></i>
+            طباعة الآن
+          </button>
+          <button onclick="closeModal(); showToast('تم إرسال الفاتورة للطابعة بنجاح');" class="bg-blue-600 text-white py-2.5 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow">
+            <i class="fa-brands fa-bluetooth-b"></i>
+            إرسال BT
+          </button>
+        </div>
+      `);
+    }
+
+    function openAddCustomerModal() {
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-sm font-extrabold text-brand-dark">إضافة زبون جديد</h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-3">
+          <input id="newCustName" type="text" placeholder="اسم المحل / الزبون" class="w-full border border-emerald-200 bg-brand-bg rounded-2xl px-3 py-2.5 text-sm font-bold" />
+          <input id="newCustCity" type="text" placeholder="المدينة" class="w-full border border-emerald-200 bg-brand-bg rounded-2xl px-3 py-2.5 text-sm font-bold" />
+          <input id="newCustPhone" type="text" placeholder="رقم الهاتف" class="w-full border border-emerald-200 bg-brand-bg rounded-2xl px-3 py-2.5 text-sm font-bold" dir="ltr" />
+          <button onclick="saveNewCustomer()" class="w-full bg-brand-dark text-white py-2.5 rounded-2xl font-extrabold text-sm">حفظ الزبون</button>
+        </div>
+      `);
+    }
+
+    function saveNewCustomer() {
+      const name = document.getElementById('newCustName').value.trim();
+      if (!name) return;
+      const newC = {
+        id: Date.now(),
+        name,
+        city: document.getElementById('newCustCity').value.trim() || 'طنجة',
+        phone: document.getElementById('newCustPhone').value.trim(),
+        type: 'grossiste'
+      };
+      state.customers.unshift(newC);
+      selectedCustomerId = newC.id;
+      saveState();
+      closeModal();
+      showToast('تمت إضافة الزبون بنجاح');
+      renderSales(document.getElementById('screenContainer'));
+    }
+
+    function renderSales(container) {
+      const cartTotal = getCartTotal();
+      const filteredCustomers = state.customers.filter(c =>
+        c.name.toLowerCase().includes(customerSearch.toLowerCase()) ||
+        c.city.toLowerCase().includes(customerSearch.toLowerCase())
+      );
+
+      container.innerHTML = `
+        <div class="fade-in space-y-3.5">
+          <!-- Toggle Tabs -->
+          <div class="bg-white p-1 rounded-2xl shadow-sm border border-emerald-100 grid grid-cols-2 gap-1">
+            <button onclick="setSalesTab('new')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${salesTab === 'new' ? 'bg-brand-dark text-white shadow' : 'text-gray-600'}">
+              طلب جديد
+            </button>
+            <button onclick="setSalesTab('history')" class="py-2.5 rounded-xl text-xs font-extrabold transition ${salesTab === 'history' ? 'bg-brand-dark text-white shadow' : 'text-gray-600'}">
+              الطلبات (${state.invoices.length})
+            </button>
+          </div>
+
+          ${salesTab === 'new' ? `
+            <!-- Customer Selector -->
+            <div class="bg-white rounded-3xl p-3.5 shadow-sm border border-emerald-100 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-extrabold text-brand-dark">العميل / الزبون</label>
+                <button onclick="openAddCustomerModal()" class="text-[11px] font-bold text-brand-mid hover:underline">+ زبون جديد</button>
+              </div>
+              <select onchange="selectedCustomerId = Number(this.value)" class="w-full bg-brand-bg border border-emerald-200 rounded-2xl px-3 py-2.5 text-sm font-bold text-brand-dark">
+                ${filteredCustomers.map(c => `<option value="${c.id}" ${c.id === selectedCustomerId ? 'selected' : ''}>${c.name} (${c.city})</option>`).join('')}
+              </select>
+            </div>
+
+            <!-- Products List -->
+            <div class="space-y-2">
+              ${state.products.map(p => {
+                const qty = cart[p.id] || 0;
+                return `
+                  <div class="bg-white rounded-2xl p-3 shadow-sm border ${qty > 0 ? 'border-brand-bright bg-emerald-50/30' : 'border-emerald-100'} flex items-center justify-between">
+                    <div class="flex items-center gap-2.5">
+                      <div class="w-11 h-11 rounded-xl bg-brand-soft flex items-center justify-center text-xl">${p.icon}</div>
+                      <div>
+                        <p class="text-xs font-extrabold text-brand-dark leading-tight">${p.name_fr}</p>
+                        <p class="text-[10px] text-gray-500">${p.name_ar}</p>
+                        <p class="text-xs font-black text-brand-mid mt-0.5" dir="ltr">${formatDH(p.wholesale_price_dh)}</p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 bg-brand-bg border border-emerald-200 rounded-xl p-1">
+                      <button onclick="updateCartQty(${p.id}, -1)" class="w-7 h-7 rounded-lg bg-white text-brand-dark font-bold shadow-sm flex items-center justify-center active:scale-90 transition">-</button>
+                      <span class="w-6 text-center text-xs font-extrabold">${qty}</span>
+                      <button onclick="updateCartQty(${p.id}, 1)" class="w-7 h-7 rounded-lg bg-brand-dark text-white font-bold shadow-sm flex items-center justify-center active:scale-90 transition">+</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <!-- Sticky Total & Issue Invoice Button -->
+            <div class="bg-white rounded-3xl p-4 shadow-md border border-emerald-200 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-bold text-gray-600">المجموع</span>
+                <span class="text-xl font-black text-brand-dark" dir="ltr">${formatDH(cartTotal)}</span>
+              </div>
+              <button onclick="issueInvoice()" class="w-full bg-gradient-to-l from-brand-dark to-brand-mid text-white py-3.5 rounded-2xl font-extrabold text-sm shadow-lg active:scale-[0.98] transition flex items-center justify-center gap-2">
+                <i class="fa-solid fa-print text-base"></i>
+                إصدار الفاتورة
+              </button>
+            </div>
+          ` : `
+            <!-- Invoice History -->
+            <div class="space-y-2.5">
+              ${state.invoices.map(inv => `
+                <div onclick='showReceiptModal(${JSON.stringify(inv).replace(/'/g, "&apos;")})' class="cursor-pointer bg-white rounded-2xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="text-[10px] font-extrabold bg-brand-soft text-brand-dark px-2 py-0.5 rounded-lg" dir="ltr">${inv.invoice_number}</span>
+                      <span class="text-[10px] text-gray-400" dir="ltr">${inv.date}</span>
+                    </div>
+                    <p class="text-sm font-extrabold text-brand-dark mt-1">${inv.customer_name}</p>
+                    <p class="text-[11px] text-gray-500">${inv.items.length} أصناف • اضغط للطباعة</p>
+                  </div>
+                  <div class="text-left">
+                    <p class="text-sm font-black text-brand-mid" dir="ltr">${formatDH(inv.total_dh)}</p>
+                    <i class="fa-solid fa-print text-gray-400 text-xs mt-1"></i>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    /*************************************************************************
+     * 8. SCREEN 5: MORE (المزيد)
+     *************************************************************************/
+    function openRolesModal() {
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-sm font-extrabold text-brand-dark">إدارة المستخدمين والصلاحيات</h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-2">
+          ${state.roles.map(r => `
+            <div class="p-3 rounded-2xl bg-brand-bg border border-emerald-100 flex items-center justify-between">
+              <div>
+                <p class="text-sm font-extrabold text-brand-dark">${r.name_ar}</p>
+                <p class="text-[11px] text-gray-500">${r.description} (${r.code})</p>
+              </div>
+              <span class="text-[11px] font-bold bg-white text-brand-mid px-2.5 py-1 rounded-xl border border-emerald-200">${r.activeUsers} مستخدم</span>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+
+    function openPrinterModal() {
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-sm font-extrabold text-brand-dark">إعدادات طابعة Bluetooth</h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-3 text-sm">
+          <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <i class="fa-brands fa-bluetooth-b text-blue-600 text-lg"></i>
+              <div>
+                <p class="font-bold text-blue-900">${state.settings.printer_device_name}</p>
+                <p class="text-[11px] text-blue-700">جاهزة لطباعة الفواتير</p>
+              </div>
+            </div>
+            <span class="text-[10px] font-bold bg-emerald-500 text-white px-2 py-0.5 rounded-full">متصلة</span>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-gray-600 mb-1">عرض الورق الحراري</label>
+            <select id="paperWidthSelect" class="w-full border border-emerald-200 bg-brand-bg rounded-2xl px-3 py-2.5 font-bold">
+              <option value="80" ${state.settings.printer_paper_width_mm == 80 ? 'selected' : ''}>80 mm (قياسي)</option>
+              <option value="58" ${state.settings.printer_paper_width_mm == 58 ? 'selected' : ''}>58 mm (صغير)</option>
+            </select>
+          </div>
+          <button onclick="state.settings.printer_paper_width_mm = Number(document.getElementById('paperWidthSelect').value); saveState(); closeModal(); showToast('تم حفظ إعدادات الطابعة');" class="w-full bg-brand-dark text-white py-2.5 rounded-2xl font-extrabold">حفظ الإعدادات</button>
+        </div>
+      `);
+    }
+
+    function openReportsModal() {
+      const totalInvoices = state.invoices.reduce((s, i) => s + i.total_dh, 0);
+      openModal(`
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-gray-100">
+          <h3 class="text-sm font-extrabold text-brand-dark">تقارير شاملة ومفصلة</h3>
+          <button onclick="closeModal()" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-2.5 text-sm">
+          <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex justify-between">
+            <span class="font-bold text-emerald-900">إجمالي المبيعات المسجلة:</span>
+            <strong class="text-brand-dark" dir="ltr">${formatDH(totalInvoices)}</strong>
+          </div>
+          <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex justify-between">
+            <span class="font-bold text-amber-900">عدد دفعات الإنتاج:</span>
+            <strong class="text-amber-900">${state.productionBatches.length} دفعات</strong>
+          </div>
+          <div class="p-3 rounded-2xl bg-blue-50 border border-blue-200 flex justify-between">
+            <span class="font-bold text-blue-900">إجمالي المنتجات الجاهزة:</span>
+            <strong class="text-blue-900" dir="ltr">${formatNum(getTotalProductStock())} وحدة</strong>
+          </div>
+          <div class="p-3 rounded-2xl bg-purple-50 border border-purple-200 flex justify-between">
+            <span class="font-bold text-purple-900">عدد الفواتير الصادرة:</span>
+            <strong class="text-purple-900">${state.invoices.length} فاتورة</strong>
+          </div>
+        </div>
+      `);
+    }
+
+    function syncNow() {
+      state.syncQueueCount = 0;
+      saveState();
+      showToast('تمت المزامنة مع السحابة بنجاح');
+      renderMore(document.getElementById('screenContainer'));
+    }
+
+    function resetDemoData() {
+      openModal(`
+        <div class="text-center space-y-3 py-2">
+          <div class="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto text-xl">
+            <i class="fa-solid fa-rotate-left"></i>
+          </div>
+          <h3 class="text-base font-extrabold text-gray-800">إعادة ضبط البيانات التجريبية؟</h3>
+          <p class="text-xs text-gray-500">سيتم استرجاع المنتجات والمواد الأولية الأصلية من قاعدة البيانات.</p>
+          <div class="grid grid-cols-2 gap-2 pt-2">
+            <button onclick="closeModal()" class="py-2.5 rounded-2xl bg-gray-100 font-bold text-sm text-gray-700">إلغاء</button>
+            <button onclick="localStorage.removeItem('${STORAGE_KEY}'); state = getInitialSeedState(); saveState(); closeModal(); navigateTo('dashboard'); showToast('تمت استعادة البيانات الأصلية');" class="py-2.5 rounded-2xl bg-red-600 font-bold text-sm text-white">تأكيد</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function renderMore(container) {
+      container.innerHTML = `
+        <div class="fade-in space-y-3">
+          <div class="bg-white rounded-3xl p-4 shadow-sm border border-emerald-100 text-center">
+            <div class="w-14 h-14 rounded-2xl bg-brand-soft flex items-center justify-center mx-auto text-2xl text-brand-dark border border-emerald-200 mb-2">
+              <i class="fa-solid fa-leaf"></i>
+            </div>
+            <h2 class="text-base font-black text-brand-dark">ALLOU FOOD Management</h2>
+            <p class="text-xs text-gray-500">الإصدار 1.0 • Allou Food... le choix sain !</p>
+          </div>
+
+          <div class="space-y-2.5">
+            <button onclick="openReportsModal()" class="w-full bg-white rounded-2xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-emerald-50 text-brand-mid flex items-center justify-center text-lg"><i class="fa-solid fa-chart-pie"></i></div>
+                <div class="text-right">
+                  <p class="text-sm font-extrabold text-brand-dark">تقارير شاملة ومفصلة</p>
+                  <p class="text-[11px] text-gray-500">ملخص المبيعات، الإنتاج والمخزون</p>
+                </div>
+              </div>
+              <i class="fa-solid fa-chevron-left text-gray-400 text-xs"></i>
+            </button>
+
+            <button onclick="openRolesModal()" class="w-full bg-white rounded-2xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center text-lg"><i class="fa-solid fa-users-gear"></i></div>
+                <div class="text-right">
+                  <p class="text-sm font-extrabold text-brand-dark">إدارة المستخدمين والصلاحيات</p>
+                  <p class="text-[11px] text-gray-500">${state.roles.length} أدوار مسجلة في النظام</p>
+                </div>
+              </div>
+              <i class="fa-solid fa-chevron-left text-gray-400 text-xs"></i>
+            </button>
+
+            <button onclick="openPrinterModal()" class="w-full bg-white rounded-2xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-lg"><i class="fa-brands fa-bluetooth-b"></i></div>
+                <div class="text-right">
+                  <p class="text-sm font-extrabold text-brand-dark">طباعة الفواتير عبر Bluetooth</p>
+                  <p class="text-[11px] text-gray-500">الورق الحراري: ${state.settings.printer_paper_width_mm}mm</p>
+                </div>
+              </div>
+              <i class="fa-solid fa-chevron-left text-gray-400 text-xs"></i>
+            </button>
+
+            <button onclick="syncNow()" class="w-full bg-white rounded-2xl p-3.5 shadow-sm border border-emerald-100 flex items-center justify-between active:scale-[0.99] transition">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-lg"><i class="fa-solid fa-cloud-arrow-up"></i></div>
+                <div class="text-right">
+                  <p class="text-sm font-extrabold text-brand-dark">عمل بدون إنترنت ومزامنة تلقائية</p>
+                  <p class="text-[11px] text-gray-500">في الانتظار: ${state.syncQueueCount} عمليات</p>
+                </div>
+              </div>
+              <span class="text-[10px] font-bold bg-emerald-100 text-brand-dark px-2 py-1 rounded-lg">مزامنة الآن</span>
+            </button>
+
+            <button onclick="resetDemoData()" class="w-full bg-white rounded-2xl p-3.5 shadow-sm border border-red-100 flex items-center justify-between active:scale-[0.99] transition">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center text-lg"><i class="fa-solid fa-rotate-left"></i></div>
+                <div class="text-right">
+                  <p class="text-sm font-extrabold text-red-700">إعادة ضبط البيانات التجريبية</p>
+                  <p class="text-[11px] text-gray-500">استرجاع بيانات قاعدة SQLite الأصلية</p>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // Initialize app on load
+    window.addEventListener('DOMContentLoaded', () => {
+      navigateTo('dashboard');
+    });
+  </script>
+</body>
+</html>

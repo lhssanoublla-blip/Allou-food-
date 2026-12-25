@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">ALLOU FOOD</string>
+    <string name="app_subtitle">إدارة مشروع المويسلي • V1.0</string>
+    <string name="brand_slogan_fr">Ensemble vers une meilleure nutrition</string>
+    <string name="brand_tagline_fr">Allou Food… le choix sain !</string>
+    <string name="brand_partner_fr">Votre partenaire pour une gestion intelligente</string>
+    <string name="nav_dashboard">الرئيسية</string>
+    <string name="nav_production">الإنتاج</string>
+    <string name="nav_inventory">المخزون</string>
+    <string name="nav_sales">المبيعات</string>
+    <string name="nav_more">المزيد</string>
+    <string name="cd_app_logo">شعار ALLOU FOOD</string>
+    <string name="cd_notifications">التنبيهات والإشعارات</string>
+    <string name="cd_back">الرجوع</string>
+    <string name="cd_print_receipt">طباعة الفاتورة</string>
+    <string name="cd_decrease_qty">إنقاص الكمية</string>
+    <string name="cd_increase_qty">زيادة الكمية</string>
+    <string name="cd_close">إغلاق</string>
+    <string name="cd_search_customer">البحث عن زبون</string>
+    <string name="cd_add_customer">إضافة زبون جديد</string>
+    <string name="error_invalid_quantity">المرجو إدخال كمية صحيحة أكبر من صفر.</string>
+    <string name="error_empty_cart">المرجو اختيار منتج واحد على الأقل لإصدار الفاتورة.</string>
+</resources>
