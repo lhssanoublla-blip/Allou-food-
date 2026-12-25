@@ -55,60 +55,125 @@ object BluetoothPrinterHelper {
         }.getOrDefault(emptyList())
     }
 
+    internal fun wrapText(text: String, maxChars: Int): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (clean.length <= maxChars) return listOf(clean)
+        val lines = mutableListOf<String>()
+        val words = clean.split(Regex("\\s+"))
+        var current = StringBuilder()
+        for (word in words) {
+            if (current.isEmpty()) {
+                if (word.length <= maxChars) {
+                    current.append(word)
+                } else {
+                    var idx = 0
+                    while (idx < word.length) {
+                        lines.add(word.substring(idx, minOf(idx + maxChars, word.length)))
+                        idx += maxChars
+                    }
+                }
+            } else if (current.length + 1 + word.length <= maxChars) {
+                current.append(' ').append(word)
+            } else {
+                lines.add(current.toString())
+                current = StringBuilder()
+                if (word.length <= maxChars) {
+                    current.append(word)
+                } else {
+                    var idx = 0
+                    while (idx < word.length) {
+                        lines.add(word.substring(idx, minOf(idx + maxChars, word.length)))
+                        idx += maxChars
+                    }
+                }
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        return lines
+    }
+
+    private fun formatKeyValueRow(left: String, right: String, width: Int): String {
+        val space = (width - left.length - right.length).coerceAtLeast(1)
+        return left + " ".repeat(space) + right
+    }
+
     fun formatReceiptText(
         company: CompanyInvoiceInfo,
         invoice: InvoiceEntity,
         items: List<InvoiceItemEntity>,
         productsMap: Map<Long, ProductEntity>,
         customer: CustomerEntity?,
-        paperWidthMm: Int = 80
+        paperWidthMm: Int = 80,
+        documentType: DocumentType = DocumentType.INVOICE
     ): String {
+        val isDeliveryNote = documentType == DocumentType.DELIVERY_NOTE
         val width = if (paperWidthMm == 58) 32 else 42
         val dash = "-".repeat(width)
         val eq = "=".repeat(width)
+        val includedVat = InvoicePdfExporter.calculateIncludedVatDh(invoice.totalDh, company.taxRatePercent)
         return buildString {
             appendLine(company.name)
-            if (company.address.isNotBlank()) appendLine(company.address)
+            if (company.address.isNotBlank()) wrapText(company.address, width).forEach { appendLine(it) }
             if (company.phone.isNotBlank()) appendLine("Tel: ${company.phone}")
             if (company.email.isNotBlank()) appendLine(company.email)
+            if (company.ice.isNotBlank()) appendLine("ICE: ${company.ice}")
             appendLine(dash)
-            appendLine("FACTURE : ${invoice.invoiceNumber}")
+            appendLine(InvoicePdfExporter.documentTitleFr(documentType))
+            appendLine("N°      : ${invoice.invoiceNumber}")
             appendLine("DATE    : ${invoice.invoiceDate}")
+            appendLine("MODE    : ${if (invoice.saleMode == "retail") "Detail" else "Gros"}")
             appendLine("PAIEMENT: ${InvoicePdfExporter.paymentMethodLabel(invoice.paymentMethod)}")
             if (customer != null) {
-                appendLine("CLIENT  : ${customer.name}")
+                val custLabel = if (isDeliveryNote) "LIVRE A : " else "CLIENT  : "
+                wrapText("$custLabel${customer.name}", width).forEach { appendLine(it) }
+                val addr = listOfNotNull(customer.address, customer.city).filter { it.isNotBlank() }.joinToString(" - ")
+                if (addr.isNotBlank()) wrapText(addr, width).forEach { appendLine(it) }
                 if (!customer.phone.isNullOrBlank()) appendLine("TEL     : ${customer.phone}")
-                if (!customer.city.isNullOrBlank()) appendLine("VILLE   : ${customer.city}")
             }
             if (invoice.status == "cancelled") {
-                appendLine("*** FACTURE ANNULEE ***")
+                appendLine(if (isDeliveryNote) "*** LIVRAISON ANNULEE ***" else "*** FACTURE ANNULEE ***")
             }
+            appendLine(dash)
+            appendLine(formatKeyValueRow("DESIGNATION", "TOTAL DH", width))
             appendLine(dash)
             items.forEach { item ->
-                val name = productsMap[item.productId]?.nameFr ?: "Produit #${item.productId}"
+                val prod = productsMap[item.productId]
+                val name = prod?.nameFr?.takeIf { it.isNotBlank() } ?: prod?.nameAr ?: "Produit #${item.productId}"
+                wrapText(name, width).forEach { appendLine(it) }
                 val qty = FormatUtils.formatQty(item.quantity)
+                val pu = String.format(Locale.US, "%.2f", item.unitPriceDh)
                 val lineTot = String.format(Locale.US, "%.2f DH", item.lineTotalDh)
-                val linePU = String.format(Locale.US, "%.2f", item.unitPriceDh)
-                appendLine("$qty x $name")
-                appendLine("   PU: $linePU DH  ->  $lineTot")
+                appendLine(formatKeyValueRow("  $qty x $pu DH", lineTot, width))
             }
             appendLine(dash)
-            appendLine("SOUS-TOTAL : ${String.format(Locale.US, "%.2f DH", invoice.subtotalDh)}")
-            if (invoice.discountDh > 0.0) {
-                appendLine("REMISE     : -${String.format(Locale.US, "%.2f DH", invoice.discountDh)}")
+            appendLine(formatKeyValueRow("SOUS-TOTAL", String.format(Locale.US, "%.2f DH", invoice.subtotalDh), width))
+            if (invoice.discountDh > 0.005) {
+                appendLine(formatKeyValueRow("REMISE", "-${String.format(Locale.US, "%.2f DH", invoice.discountDh)}", width))
             }
-            if (invoice.extraExpenseDh > 0.0) {
-                appendLine("FRAIS      : +${String.format(Locale.US, "%.2f DH", invoice.extraExpenseDh)}")
+            if (invoice.extraExpenseDh > 0.005) {
+                appendLine(formatKeyValueRow("FRAIS SUPPL.", "+${String.format(Locale.US, "%.2f DH", invoice.extraExpenseDh)}", width))
+            }
+            if (includedVat != null) {
+                val vatLabel = "TVA INCL. (${FormatUtils.formatQty(company.taxRatePercent)}%)"
+                appendLine(formatKeyValueRow(vatLabel, String.format(Locale.US, "%.2f DH", includedVat), width))
             }
             appendLine(eq)
-            appendLine("TOTAL      : ${String.format(Locale.US, "%.2f DH", invoice.totalDh)}")
-            appendLine("PAYE       : ${String.format(Locale.US, "%.2f DH", invoice.paidDh)}")
+            val totalLbl = if (isDeliveryNote) "TOTAL LIVR." else "TOTAL TTC"
+            appendLine(formatKeyValueRow(totalLbl, String.format(Locale.US, "%.2f DH", invoice.totalDh), width))
+            appendLine(formatKeyValueRow("MONTANT PAYE", String.format(Locale.US, "%.2f DH", invoice.paidDh), width))
             val rem = (invoice.totalDh - invoice.paidDh).coerceAtLeast(0.0)
             if (rem > 0.009) {
-                appendLine("RESTE DU   : ${String.format(Locale.US, "%.2f DH", rem)}")
+                val remLbl = if (isDeliveryNote) "RESTE A ENC" else "RESTE DU"
+                appendLine(formatKeyValueRow(remLbl, String.format(Locale.US, "%.2f DH", rem), width))
+            }
+            if (isDeliveryNote) {
+                appendLine(dash)
+                appendLine("Signature destinataire :")
+                appendLine()
             }
             appendLine(dash)
-            appendLine(company.footer)
+            wrapText(company.footer, width).forEach { appendLine(it) }
         }
     }
 
@@ -140,10 +205,16 @@ object BluetoothPrinterHelper {
         }
     }
 
-    fun shareReceiptText(context: Context, invoiceNumber: String, receiptText: String) {
+    fun shareReceiptText(
+        context: Context,
+        invoiceNumber: String,
+        receiptText: String,
+        documentType: DocumentType = DocumentType.INVOICE
+    ) {
+        val label = if (documentType == DocumentType.DELIVERY_NOTE) "Bon de livraison" else "Facture"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Facture $invoiceNumber - ALLOU FOOD")
+            putExtra(Intent.EXTRA_SUBJECT, "$label $invoiceNumber - ALLOU FOOD")
             putExtra(Intent.EXTRA_TEXT, receiptText)
         }
         context.startActivity(Intent.createChooser(intent, "Partager / Imprimer"))

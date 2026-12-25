@@ -67,6 +67,7 @@ fun ProductsScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
+    var lowStockOnly by remember { mutableStateOf(false) }
     var showFormDialog by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -82,15 +83,20 @@ fun ProductsScreen(
         imagePickProductId = null
     }
 
-    val filteredProducts = remember(uiState.products, searchQuery, selectedCategoryId) {
+    val categoryCounts = remember(uiState.products) {
+        uiState.products.groupingBy { it.categoryId }.eachCount()
+    }
+
+    val filteredProducts = remember(uiState.products, searchQuery, selectedCategoryId, lowStockOnly) {
         uiState.products.filter { prod ->
             val matchCat = selectedCategoryId == null || prod.categoryId == selectedCategoryId
+            val matchLow = !lowStockOnly || prod.currentStock <= prod.minimumStock
             val matchQ = searchQuery.isBlank() ||
                 prod.nameFr.contains(searchQuery, ignoreCase = true) ||
                 prod.nameAr.contains(searchQuery, ignoreCase = true) ||
                 prod.sku.contains(searchQuery, ignoreCase = true) ||
                 (prod.barcode?.contains(searchQuery, ignoreCase = true) == true)
-            matchCat && matchQ
+            matchCat && matchLow && matchQ
         }
     }
 
@@ -119,6 +125,13 @@ fun ProductsScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text(tr("بحث عن منتج، SKU أو باركود...", "Rechercher produit, SKU ou code-barres..."), style = MaterialTheme.typography.bodySmall) },
                         leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = TextSecondary) },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = tr("مسح", "Effacer"), tint = TextSecondary)
+                                }
+                            }
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -135,18 +148,27 @@ fun ProductsScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FilterChip(
-                            selected = selectedCategoryId == null,
-                            onClick = { selectedCategoryId = null },
+                            selected = selectedCategoryId == null && !lowStockOnly,
+                            onClick = { selectedCategoryId = null; lowStockOnly = false },
                             label = { Text(tr("الكل (${uiState.products.size})", "Tous (${uiState.products.size})")) },
                             shape = RoundedCornerShape(10.dp),
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = palette.soft, selectedLabelColor = palette.primary)
                         )
+                        FilterChip(
+                            selected = lowStockOnly,
+                            onClick = { lowStockOnly = !lowStockOnly },
+                            label = { Text(tr("نقص المخزون (${uiState.lowStockProducts.size})", "Stock bas (${uiState.lowStockProducts.size})")) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AmberSoftBg, selectedLabelColor = AmberTextDark)
+                        )
                         uiState.categories.forEach { cat ->
                             val isSel = selectedCategoryId == cat.id
+                            val catCount = categoryCounts[cat.id] ?: 0
+                            val catLabel = if (lang == AppLang.FR) (cat.nameFr ?: cat.nameAr) else cat.nameAr
                             FilterChip(
                                 selected = isSel,
                                 onClick = { selectedCategoryId = if (isSel) null else cat.id },
-                                label = { Text(if (lang == AppLang.FR) (cat.nameFr ?: cat.nameAr) else cat.nameAr) },
+                                label = { Text("$catLabel ($catCount)") },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = palette.soft, selectedLabelColor = palette.primary)
                             )
@@ -172,8 +194,10 @@ fun ProductsScreen(
                     }
                 } else {
                     items(filteredProducts, key = { it.id }) { prod ->
-                        val marginDh = (prod.wholesalePriceDh - prod.purchasePriceDh).coerceAtLeast(0.0)
-                        val marginPct = if (prod.wholesalePriceDh > 0) (marginDh / prod.wholesalePriceDh * 100.0) else 0.0
+                        val hasCost = prod.purchasePriceDh > 0.0
+                        val marginDh = prod.wholesalePriceDh - prod.purchasePriceDh
+                        val marginPct = if (hasCost && prod.wholesalePriceDh > 0.0) (marginDh / prod.wholesalePriceDh * 100.0) else 0.0
+                        val isLoss = hasCost && marginDh < -0.005
                         val cat = uiState.categoriesMap[prod.categoryId]
                         val isLow = prod.currentStock <= prod.minimumStock
 
@@ -207,14 +231,25 @@ fun ProductsScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ErpStatusBadge(
-                                            text = "${tr("المتوفر", "Stock")}: ${FormatUtils.formatQty(prod.currentStock)}",
+                                            text = "${tr("المتوفر", "Stock")}: ${FormatUtils.formatQty(prod.currentStock)} ${prod.saleUnit}",
                                             containerColor = if (isLow) AmberSoftBg else palette.soft,
                                             contentColor = if (isLow) AmberTextDark else palette.primary
                                         )
                                         ErpStatusBadge(
-                                            text = "${tr("هامش", "Marge")}: ${String.format(Locale.US, "%.0f%%", marginPct)}",
-                                            containerColor = SurfaceMuted,
-                                            contentColor = TextPrimary
+                                            text = when {
+                                                !hasCost -> tr("بدون تكلفة", "Sans coût")
+                                                else -> "${tr("هامش", "Marge")}: ${String.format(Locale.US, "%.0f%%", marginPct)}"
+                                            },
+                                            containerColor = when {
+                                                !hasCost -> AmberSoftBg
+                                                isLoss -> AlertRedSoft
+                                                else -> SurfaceMuted
+                                            },
+                                            contentColor = when {
+                                                !hasCost -> AmberTextDark
+                                                isLoss -> AlertRed
+                                                else -> TextPrimary
+                                            }
                                         )
                                     }
                                 }
@@ -409,14 +444,39 @@ private fun ProductFormDialog(
                     OutlinedTextField(value = retail, onValueChange = { retail = FormatUtils.filterDecimalInput(it) }, label = { Text(tr("سعر التقسيط", "P. Détail")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                 }
 
-                ErpCard(backgroundColor = palette.soft, borderColor = palette.border, contentPadding = 10.dp) {
+                val hasFormCost = pVal > 0.0
+                val isFormLoss = hasFormCost && wVal < pVal
+                ErpCard(
+                    backgroundColor = when {
+                        !hasFormCost -> AmberSoftBg
+                        isFormLoss -> AlertRedSoft
+                        else -> palette.soft
+                    },
+                    borderColor = when {
+                        !hasFormCost -> AmberBorder
+                        isFormLoss -> AlertRed.copy(alpha = 0.4f)
+                        else -> palette.border
+                    },
+                    contentPadding = 10.dp
+                ) {
                     Text(
-                        text = tr(
-                            "هامش الربح التلقائي (الجملة): ${String.format(Locale.US, "%.2f DH (%.1f%%)", wVal - pVal, autoMargin)}",
-                            "Marge bénéficiaire auto (Gros) : ${String.format(Locale.US, "%.2f DH (%.1f%%)", wVal - pVal, autoMargin)}"
-                        ),
+                        text = if (!hasFormCost) {
+                            tr(
+                                "أدخل ثمن الشراء لحساب هامش الربح بدقة.",
+                                "Renseignez le prix d'achat pour calculer la marge réelle."
+                            )
+                        } else {
+                            tr(
+                                "هامش الربح (الجملة): ${String.format(Locale.US, "%.2f DH (%.1f%%)", wVal - pVal, autoMargin)}",
+                                "Marge bénéficiaire (Gros) : ${String.format(Locale.US, "%.2f DH (%.1f%%)", wVal - pVal, autoMargin)}"
+                            )
+                        },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = palette.primary
+                        color = when {
+                            !hasFormCost -> AmberTextDark
+                            isFormLoss -> AlertRed
+                            else -> palette.primary
+                        }
                     )
                 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -65,7 +66,7 @@ fun MoreScreen(
                                 color = TextPrimary
                             )
                             Text(
-                                text = tr("نظام إدارة ERP & POS • الإصدار 3.0", "ERP & POS • Version 3.0"),
+                                text = tr("التوزيع والمبيعات • الإصدار 3.0", "Distribution & Ventes • v3.0"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
@@ -80,14 +81,14 @@ fun MoreScreen(
             }
         }
 
-        // Business & Finance Modules
-        item { ErpSectionHeader(title = tr("المبيعات والمالية", "Facturation & Finances")) }
+        // Distribution & Sales Modules
+        item { ErpSectionHeader(title = tr("التوزيع والمبيعات", "Distribution & Ventes")) }
 
         item {
             MoreHubRow(
-                icon = Icons.Outlined.ReceiptLong,
-                title = tr("إدارة الفواتير", "Factures"),
-                subtitle = tr("${uiState.invoices.size} فاتورة • طباعة 80mm و A4", "${uiState.invoices.size} facture(s) • 80mm & A4"),
+                icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+                title = tr("الفواتير ووصل التسليم", "Factures & Bons de livraison"),
+                subtitle = tr("${uiState.invoices.size} مستند • طباعة 80mm و A4", "${uiState.invoices.size} document(s) • 80mm & A4"),
                 badgeText = if (uiState.demoInvoicesCount > 0) tr("${uiState.demoInvoicesCount} تجريبية", "${uiState.demoInvoicesCount} démo") else null,
                 badgeColor = AmberSoftBg,
                 badgeTextColor = AmberTextDark,
@@ -99,7 +100,7 @@ fun MoreScreen(
         item {
             MoreHubRow(
                 icon = Icons.Outlined.Groups,
-                title = tr("إدارة الزبناء والديون", "Clients & Créances"),
+                title = tr("الزبناء والديون والدفعات", "Clients, Créances & Paiements"),
                 subtitle = tr(
                     "${uiState.customers.size} زبون • المستحق: ${FormatUtils.formatDh(uiState.totalReceivablesDh)}",
                     "${uiState.customers.size} client(s) • Dû : ${FormatUtils.formatDh(uiState.totalReceivablesDh)}"
@@ -114,8 +115,12 @@ fun MoreScreen(
                 icon = Icons.Outlined.AccountBalanceWallet,
                 title = tr("المصاريف والأرباح (P&L)", "Dépenses & Bénéfices"),
                 subtitle = tr(
-                    "صافي الربح: ${FormatUtils.formatDh(uiState.netProfitDh)}",
-                    "Bénéfice net : ${FormatUtils.formatDh(uiState.netProfitDh)}"
+                    if (uiState.confirmedInvoices.isEmpty() || uiState.hasCompleteCostData)
+                        "صافي الربح: ${FormatUtils.formatDh(uiState.netProfitDh)}"
+                    else "بيانات التكلفة غير مكتملة",
+                    if (uiState.confirmedInvoices.isEmpty() || uiState.hasCompleteCostData)
+                        "Bénéfice net : ${FormatUtils.formatDh(uiState.netProfitDh)}"
+                    else "Coûts d'achat incomplets"
                 ),
                 onClick = { onOpenSubScreen(MoreSubScreen.EXPENSES) },
                 testTag = "more_expenses_button"
@@ -132,35 +137,38 @@ fun MoreScreen(
             )
         }
 
-        // Operations
-        item { ErpSectionHeader(title = tr("العمليات والتحليلات", "Opérations & Analyses")) }
-
-        item {
-            MoreHubRow(
-                icon = Icons.Outlined.Factory,
-                title = tr("الإنتاج والدفعات", "Production & Lots"),
-                subtitle = tr(
-                    "${uiState.productionBatches.size} دفعة مسجلة • اليوم: ${FormatUtils.formatQty(uiState.dailyProductionQty)}",
-                    "${uiState.productionBatches.size} lot(s) • Aujourd'hui : ${FormatUtils.formatQty(uiState.dailyProductionQty)}"
-                ),
-                onClick = { onOpenSubScreen(MoreSubScreen.PRODUCTION) },
-                testTag = "more_production_button"
-            )
-        }
+        // Analytics & AI Assistant
+        item { ErpSectionHeader(title = tr("التحليلات والمساعد الذكي", "Analyses & IA")) }
 
         item {
             MoreHubRow(
                 icon = Icons.Outlined.Analytics,
                 title = tr("تحليلات المخزون المباشرة", "Analyses de stock"),
                 subtitle = tr(
-                    "تنبيهات النقص: ${uiState.totalAlertsCount}",
-                    "Alertes stock bas : ${uiState.totalAlertsCount}"
+                    "تنبيهات نقص المنتجات: ${uiState.lowStockProducts.size}",
+                    "Alertes stock produits : ${uiState.lowStockProducts.size}"
                 ),
-                badgeText = if (uiState.totalAlertsCount > 0) "${uiState.totalAlertsCount}" else null,
+                badgeText = if (uiState.lowStockProducts.isNotEmpty()) "${uiState.lowStockProducts.size}" else null,
                 badgeColor = AlertRedSoft,
                 badgeTextColor = AlertRed,
                 onClick = { onOpenSubScreen(MoreSubScreen.ANALYTICS) },
                 testTag = "more_analytics_button"
+            )
+        }
+
+        item {
+            MoreHubRow(
+                icon = Icons.Outlined.AutoAwesome,
+                title = tr("المساعد الذكي (Gemini AI)", "Assistant IA (Gemini)"),
+                subtitle = tr(
+                    "تحليل الأرباح الحقيقية، أولويات المخزون ومتابعة الديون",
+                    "Diagnostic des marges, stock bas & relances clients"
+                ),
+                badgeText = "AI",
+                badgeColor = palette.soft,
+                badgeTextColor = palette.primary,
+                onClick = { onOpenSubScreen(MoreSubScreen.AI_ASSISTANT) },
+                testTag = "more_ai_assistant_button"
             )
         }
 

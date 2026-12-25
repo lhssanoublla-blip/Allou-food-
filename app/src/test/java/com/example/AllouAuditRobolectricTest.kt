@@ -13,7 +13,11 @@ import com.example.data.local.AllouDatabase
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.InvoiceItemEntity
 import com.example.ui.AllouUiState
+import com.example.ui.calculateInvoiceProfit
+import com.example.ui.resolveItemUnitCostDh
+import com.example.ui.util.BluetoothPrinterHelper
 import com.example.ui.util.CompanyInvoiceInfo
+import com.example.ui.util.DocumentType
 import com.example.ui.util.FormatUtils
 import com.example.ui.util.InvoicePdfExporter
 import com.example.ui.util.ReportExporter
@@ -835,4 +839,1320 @@ class AllouAuditRobolectricTest {
         assertTrue(restoreFail.isFailure)
         assertEquals(beforeCount, db.allouDao().getAllProductsOnce().size)
     }
+
+    // 18. Per-invoice profit = selling total - purchase cost snapshot (packaging/stock already included in purchase price)
+    @Test
+    fun perInvoiceProfit_subtractsPurchaseSnapshotFromSale_andMatchesGrossMargin() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 30.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90
+
+        // Invoice 1: 10 * 22.90 = 229.00, discount 9.00 -> total 220.00; cost = 145.00; profit = 75.00
+        val inv1 = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(p1, quantity = 10, saleMode = "wholesale")),
+            discountDh = 9.0,
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        // Change purchase price later; inv1 profit must stay 75.00
+        val p1Updated = dao.getProductById(1L)!!.copy(purchasePriceDh = 18.00)
+        assertTrue(repo.updateProduct(p1Updated).isSuccess)
+
+        // Invoice 2: 5 * 22.90 = 114.50; cost = 5 * 18.00 = 90.00; profit = 24.50
+        val inv2 = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(p1Updated, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        assertEquals(145.00, state.invoiceCostDh(inv1.id), 0.001)
+        assertEquals(75.00, state.invoiceProfitDh(inv1), 0.001)
+        assertFalse(state.invoiceHasLegacyCostFallback(inv1.id))
+
+        assertEquals(90.00, state.invoiceCostDh(inv2.id), 0.001)
+        assertEquals(24.50, state.invoiceProfitDh(inv2), 0.001)
+
+        val sumOfInvoiceProfits = state.confirmedInvoices.sumOf { state.invoiceProfitDh(it) }
+        assertEquals(state.grossMarginDh, sumOfInvoiceProfits, 0.001)
+        assertEquals(99.50, sumOfInvoiceProfits, 0.001)
+    }
+
+    // 19. Multi-item invoice profit margin (user example: fine oat flakes 6.50 -> 11.50 = 5.00 DH/u profit)
+    @Test
+    fun oatFlakesExample_perLineMarginAndTotalInvoiceProfit() = runBlocking {
+        val dao = db.allouDao()
+        val oatId = repo.addProduct(
+            nameAr = "شوفان رقيق",
+            nameFr = "Flocons d'avoine fins",
+            sku = "OAT-FINE-TEST",
+            barcode = null,
+            categoryId = 1L,
+            netWeightG = 500,
+            saleUnit = "علبة",
+            purchasePriceDh = 6.50,
+            wholesalePriceDh = 11.50,
+            retailPriceDh = 13.00,
+            initialStock = 50.0,
+            minimumStock = 10.0
+        ).getOrThrow()
+        repo.recordProductStockMovement(1L, "in", 20.0, "Stock")
+        val oats = dao.getProductById(oatId)!!
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90 -> 8.40 DH/u profit
+
+        // 10 * oats (sell 115.00, cost 65.00, profit 50.00) + 5 * p1 (sell 114.50, cost 72.50, profit 42.00)
+        // Total sell = 229.50, Total cost = 137.50, Total summed profit = 92.00 DH
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(oats, quantity = 10, saleMode = "wholesale"),
+                CartItemModel(p1, quantity = 5, saleMode = "wholesale")
+            ),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        assertEquals(137.50, state.invoiceCostDh(inv.id), 0.001)
+        assertEquals(92.00, state.invoiceProfitDh(inv), 0.001)
+        assertEquals((92.00 / 229.50) * 100.0, state.invoiceMarginPercent(inv), 0.01)
+
+        // Verify per-item snapshot profit sums identically to total invoice profit
+        val items = state.invoiceItems.filter { it.invoiceId == inv.id }
+        val summedLineProfit = items.sumOf { (it.unitPriceDh - (it.unitCostDh ?: 0.0)) * it.quantity }
+        assertEquals(92.00, summedLineProfit, 0.001)
+
+        // Check single-item oat margin % (5.00 / 11.50 = 43.48%)
+        val oatItem = items.first { it.productId == oatId }
+        assertEquals(5.00, oatItem.unitPriceDh - oatItem.unitCostDh!!, 0.001)
+        assertEquals(43.48, ((oatItem.unitPriceDh - oatItem.unitCostDh) / oatItem.unitPriceDh) * 100.0, 0.05)
+    }
+
+    // 20. Phase 4: Inventory valuation uses ONLY product purchase costs (no raw materials, no wholesale fallback)
+    @Test
+    fun inventoryValuation_excludesRawMaterials_andUsesPurchaseCostOnly() = runBlocking {
+        repo.recordProductStockMovement(1L, "in", 10.0, "P1 priced") // purchase 14.50 -> 145.00
+        repo.addProduct(
+            nameAr = "منتج بدون تكلفة",
+            nameFr = "Produit sans cout",
+            sku = "NO-COST-P4",
+            barcode = null,
+            categoryId = 1L,
+            netWeightG = 250,
+            saleUnit = "علبة",
+            purchasePriceDh = 0.0,
+            wholesalePriceDh = 30.0, // MUST NOT be used as fallback!
+            retailPriceDh = 35.0,
+            initialStock = 5.0,
+            minimumStock = 1.0
+        ).getOrThrow()
+        repo.addRawMaterial(
+            nameAr = "مادة خام",
+            nameFr = "Matiere brute",
+            code = "RM-P4",
+            unit = "Kg",
+            costDh = 50.0,
+            initialStock = 10.0, // 500.00 DH MUST NOT inflate distribution stock value
+            minStock = 2.0
+        )
+
+        val summary = repo.inventorySummary.first()
+        val state = AllouUiState(
+            products = repo.products.first(),
+            rawMaterials = repo.rawMaterials.first()
+        )
+        assertEquals(145.0, summary.productsValueDh, 0.001)
+        assertEquals(145.0, state.inventoryValueDh, 0.001)
+        assertEquals(1, state.productsMissingCostCount)
+    }
+
+    // 21. Phase 4: Profit display guard reports missing cost data honestly
+    @Test
+    fun hasCompleteCostData_falseWhenProductCostMissing_trueWhenRecorded() = runBlocking {
+        val dao = db.allouDao()
+        val noCostId = repo.addProduct(
+            nameAr = "منتج تجريبي",
+            nameFr = "Sans prix achat",
+            sku = "MISSING-COST-P4",
+            barcode = null,
+            categoryId = 1L,
+            netWeightG = 500,
+            saleUnit = "علبة",
+            purchasePriceDh = 0.0,
+            wholesalePriceDh = 20.0,
+            retailPriceDh = 25.0,
+            initialStock = 10.0,
+            minimumStock = 1.0
+        ).getOrThrow()
+        val noCostProd = dao.getProductById(noCostId)!!
+
+        val invMissing = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(noCostProd, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val stateMissing = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        assertFalse(stateMissing.hasCompleteCostData)
+        assertFalse(stateMissing.invoiceHasCompleteCostData(invMissing.id))
+        assertEquals(1, stateMissing.missingCostItemsCount)
+
+        // Cancel the missing-cost invoice and sell a product with real purchase cost
+        repo.cancelInvoice(invMissing.id, "Test cleanup").getOrThrow()
+        repo.recordProductStockMovement(1L, "in", 5.0, "Stock")
+        val priced = dao.getProductById(1L)!!
+        val invOk = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(priced, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val stateOk = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        assertTrue(stateOk.hasCompleteCostData)
+        assertTrue(stateOk.invoiceHasCompleteCostData(invOk.id))
+        assertEquals(0, stateOk.missingCostItemsCount)
+    }
+
+    // 22. Phase 4: Document type separation (INVOICE vs DELIVERY_NOTE) without contradictory titles
+    @Test
+    fun documentTypeSeparation_invoiceVsDeliveryNote_titlesAndFilenames() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val p1 = dao.getProductById(1L)!!
+        val custId = repo.addCustomer("Client Test BL", "Tanger", "0600000000", "Quartier Centre", "grossiste", "")
+        val customer = dao.getAllCustomersOnce().first { it.id == custId }
+        val inv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(p1, quantity = 4, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 30.0
+        ).getOrThrow()
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+
+        // Titles & filenames strictly distinct
+        assertEquals("FACTURE", InvoicePdfExporter.documentTitleFr(DocumentType.INVOICE))
+        assertEquals("BON DE LIVRAISON", InvoicePdfExporter.documentTitleFr(DocumentType.DELIVERY_NOTE))
+        assertEquals("ALLOU_80mm_${inv.invoiceNumber}.pdf", InvoicePdfExporter.thermalPdfFileName(inv.invoiceNumber, DocumentType.INVOICE))
+        assertEquals("ALLOU_BL_80mm_${inv.invoiceNumber}.pdf", InvoicePdfExporter.thermalPdfFileName(inv.invoiceNumber, DocumentType.DELIVERY_NOTE))
+        assertEquals("ALLOU_A4_${inv.invoiceNumber}.pdf", InvoicePdfExporter.a4PdfFileName(inv.invoiceNumber, DocumentType.INVOICE))
+        assertEquals("ALLOU_BL_A4_${inv.invoiceNumber}.pdf", InvoicePdfExporter.a4PdfFileName(inv.invoiceNumber, DocumentType.DELIVERY_NOTE))
+
+        // Thermal receipt text: INVOICE vs DELIVERY_NOTE
+        val company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", phone = "0539000000")
+        val invoiceText = BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 80, DocumentType.INVOICE)
+        val blText = BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 80, DocumentType.DELIVERY_NOTE)
+
+        assertTrue(invoiceText.contains("FACTURE"))
+        assertFalse(invoiceText.contains("BON DE LIVRAISON"))
+        assertTrue(invoiceText.contains("RESTE DU"))
+
+        assertTrue(blText.contains("BON DE LIVRAISON"))
+        assertFalse(blText.contains("FACTURE"))
+        assertTrue(blText.contains("LIVRE A"))
+        assertTrue(blText.contains("RESTE A ENC"))
+        assertTrue(blText.contains("Signature destinataire"))
+        // Credit sale remaining balance must match: (4 * 22.90) - 30.00 = 61.60 DH
+        assertTrue(blText.contains("61.60 DH"))
+    }
+
+    // 23. Phase 4: Historical invoice prices & costs never change when product catalog prices are edited
+    @Test
+    fun historicalInvoicePrices_unchangedWhenProductSellOrPurchasePriceEdited() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 20.0, "Stock")
+        val orig = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90, retail 27.00
+
+        val oldInv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(orig, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        // Edit catalog prices (purchase, wholesale, and retail)
+        val edited = dao.getProductById(1L)!!.copy(
+            purchasePriceDh = 16.00,
+            wholesalePriceDh = 25.50,
+            retailPriceDh = 30.00
+        )
+        assertTrue(repo.updateProduct(edited).isSuccess)
+
+        val newInv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(dao.getProductById(1L)!!, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val oldItem = dao.getInvoiceItemsByInvoiceId(oldInv.id).single()
+        val newItem = dao.getInvoiceItemsByInvoiceId(newInv.id).single()
+
+        assertEquals(22.90, oldItem.unitPriceDh, 0.001)
+        assertEquals(14.50, oldItem.unitCostDh!!, 0.001)
+        assertEquals(114.50, dao.getInvoiceById(oldInv.id)!!.totalDh, 0.001)
+
+        assertEquals(25.50, newItem.unitPriceDh, 0.001)
+        assertEquals(16.00, newItem.unitCostDh!!, 0.001)
+        assertEquals(51.00, dao.getInvoiceById(newInv.id)!!.totalDh, 0.001)
+    }
+
+    // 24. Phase 4: Customer balances & payment history sync accurately across partial payments
+    @Test
+    fun customerBalances_syncWithPartialPaymentsAcrossMultipleInvoices() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 30.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // wholesale 22.90
+        val custId = repo.addCustomer("Magasin Atlas", "Tetouan", "0611223344", "Av. Mohammed V", "grossiste", "")
+
+        // Invoice 1: 10 * 22.90 = 229.00, credit with 0 paid initially
+        val inv1 = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(p1, quantity = 10, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 0.0
+        ).getOrThrow()
+
+        // Invoice 2: 5 * 22.90 = 114.50, credit with 14.50 deposit
+        val inv2 = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(dao.getProductById(1L)!!, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 14.50
+        ).getOrThrow()
+
+        // Partial payments: 100.00 cash on inv1 + 50.00 bank_transfer on inv1 + 40.00 cash on inv2
+        repo.recordCustomerPayment(inv1.id, 100.0, "cash", "REF-1", "Tranche 1")
+        repo.recordCustomerPayment(inv1.id, 50.0, "bank_transfer", "VIR-2", "Tranche 2")
+        repo.recordCustomerPayment(inv2.id, 40.0, "cash", "REF-3", "Acompte")
+
+        val state = AllouUiState(
+            customers = repo.customers.first(),
+            invoices = repo.invoices.first(),
+            payments = repo.payments.first()
+        )
+        assertEquals(343.50, state.customerTotalPurchases(custId), 0.001)
+        assertEquals(204.50, state.customerTotalPaid(custId), 0.001)
+        assertEquals(139.00, state.customerBalanceDue(custId), 0.001)
+        assertEquals(139.00, state.totalReceivablesDh, 0.001)
+
+        // Verify payment history entries: 1 deposit + 3 partial payments = 4 records
+        val custInvIds = setOf(inv1.id, inv2.id)
+        assertEquals(4, state.payments.count { custInvIds.contains(it.invoiceId) })
+        assertEquals("partial", dao.getInvoiceById(inv1.id)!!.paymentStatus)
+        assertEquals("partial", dao.getInvoiceById(inv2.id)!!.paymentStatus)
+    }
+
+    // 25. Phase 5: A4 pagination planner splits multi-page rows & reserves summary page accurately
+    @Test
+    fun a4Pagination_multiPageSplitsRowsAndReservesSummaryPage() {
+        // Case A: empty items fits on 1 page
+        val emptyPlan = InvoicePdfExporter.planA4Pagination(
+            rowHeightsPt = emptyList(),
+            firstPageAvailablePt = 400f,
+            continuationAvailablePt = 600f,
+            summaryBlockHeightPt = 160f
+        )
+        assertEquals(1, emptyPlan.totalPages)
+        assertFalse(emptyPlan.totalsOnSeparatePage)
+
+        // Case B: rows fit on page 1, summary fits too -> 1 page total
+        val singlePlan = InvoicePdfExporter.planA4Pagination(
+            rowHeightsPt = List(5) { 30f },
+            firstPageAvailablePt = 350f,
+            continuationAvailablePt = 600f,
+            summaryBlockHeightPt = 160f
+        )
+        assertEquals(1, singlePlan.itemRanges.size)
+        assertEquals(0..4, singlePlan.itemRanges[0])
+        assertFalse(singlePlan.totalsOnSeparatePage)
+        assertEquals(1, singlePlan.totalPages)
+
+        // Case C: rows fit on page 1 (240pt), but summary (160pt) exceeds remaining space (300pt) -> page 2 for totals
+        val splitSummaryPlan = InvoicePdfExporter.planA4Pagination(
+            rowHeightsPt = List(8) { 30f },
+            firstPageAvailablePt = 300f,
+            continuationAvailablePt = 600f,
+            summaryBlockHeightPt = 160f
+        )
+        assertEquals(1, splitSummaryPlan.itemRanges.size)
+        assertTrue(splitSummaryPlan.totalsOnSeparatePage)
+        assertEquals(2, splitSummaryPlan.totalPages)
+
+        // Case D: 35 rows split across multiple pages with contiguous coverage and no gaps
+        val multiRows = List(35) { 28f }
+        val multiPlan = InvoicePdfExporter.planA4Pagination(
+            rowHeightsPt = multiRows,
+            firstPageAvailablePt = 280f,      // 10 rows on page 1
+            continuationAvailablePt = 420f,   // 15 rows on continuation pages
+            summaryBlockHeightPt = 160f
+        )
+        val flattened = multiPlan.itemRanges.flatMap { it.toList() }
+        assertEquals((0 until 35).toList(), flattened)
+        assertEquals(3, multiPlan.itemRanges.size) // 10 + 15 + 10
+        // Page 3 has 10 * 28 = 280pt, 280 + 160 = 440pt > 420pt -> summary pushed to page 4
+        assertTrue(multiPlan.totalsOnSeparatePage)
+        assertEquals(4, multiPlan.totalPages)
+    }
+
+    // 26. Phase 5: Thermal text wrapping preserves long French & Arabic names without clipping or overlap
+    @Test
+    fun thermalWrapping_longFrenchAndArabicNames_neverClipOrOverlap() = runBlocking {
+        val longFr = "Muesli Granola Bio aux Fruits Secs Amandes Noisettes et Flocons d'Avoine Complet 900g"
+        val longAr = "موسلي غرانولا طبيعي بالفواكه الجافة واللوز والبندق ورقائق الشوفان الكامل 900 غرام"
+
+        // Line width constraints for 80mm (42) and 58mm (32)
+        val wrapped80Fr = BluetoothPrinterHelper.wrapText(longFr, 42)
+        val wrapped58Fr = BluetoothPrinterHelper.wrapText(longFr, 32)
+        val wrapped80Ar = BluetoothPrinterHelper.wrapText(longAr, 42)
+
+        assertTrue(wrapped80Fr.size >= 2)
+        assertTrue(wrapped80Fr.all { it.length <= 42 })
+        assertEquals(longFr, wrapped80Fr.joinToString(" "))
+
+        assertTrue(wrapped58Fr.size >= 3)
+        assertTrue(wrapped58Fr.all { it.length <= 32 })
+        assertEquals(longFr, wrapped58Fr.joinToString(" "))
+
+        assertTrue(wrapped80Ar.size >= 2)
+        assertTrue(wrapped80Ar.all { it.length <= 42 })
+
+        // Direction detection for PDF StaticLayout shaping
+        assertTrue(InvoicePdfExporter.containsArabic(longAr))
+        assertFalse(InvoicePdfExporter.containsArabic(longFr))
+
+        // Full thermal receipt formatting keeps qty x unit price and line total on a separate clean line
+        val dao = db.allouDao()
+        val prodId = repo.addProduct(
+            nameAr = longAr,
+            nameFr = longFr,
+            sku = "LONG-NAME-P5",
+            barcode = null,
+            categoryId = 1L,
+            netWeightG = 900,
+            saleUnit = "علبة",
+            purchasePriceDh = 18.0,
+            wholesalePriceDh = 32.5,
+            retailPriceDh = 39.0,
+            initialStock = 10.0,
+            minimumStock = 1.0
+        ).getOrThrow()
+        val prod = dao.getProductById(prodId)!!
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(prod, quantity = 3, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+
+        val receipt80 = BluetoothPrinterHelper.formatReceiptText(
+            company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger"),
+            invoice = inv,
+            items = items,
+            productsMap = productsMap,
+            customer = null,
+            paperWidthMm = 80,
+            documentType = DocumentType.INVOICE
+        )
+        assertTrue(receipt80.contains("3 x 32.50 DH"))
+        assertTrue(receipt80.contains("97.50 DH"))
+        assertTrue(receipt80.lines().any { it.contains("3 x 32.50 DH") && it.trimEnd().endsWith("97.50 DH") })
+        // Wrapped lines from longFr should appear verbatim without ellipsis truncation
+        assertFalse(receipt80.contains("..."))
+        assertTrue(wrapped80Fr.all { receipt80.contains(it) })
+    }
+
+    // 27. Phase 5: Optional VAT guard omits TVA when 0% and computes included VAT without altering Total TTC
+    @Test
+    fun invoiceVatGuard_omitsWhenZero_andShowsIncludedVatWithoutChangingTotal() = runBlocking {
+        // Pure VAT helpers
+        assertNull(InvoicePdfExporter.calculateIncludedVatDh(120.0, 0.0))
+        assertNull(InvoicePdfExporter.calculateAmountHtDh(120.0, 0.0))
+        assertEquals(20.0, InvoicePdfExporter.calculateIncludedVatDh(120.0, 20.0)!!, 0.001)
+        assertEquals(100.0, InvoicePdfExporter.calculateAmountHtDh(120.0, 20.0)!!, 0.001)
+
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // wholesale 22.90
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(p1, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow() // total = 114.50
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+
+        // Default taxRatePercent = 0.0 -> NO TVA line
+        val noVatText = BluetoothPrinterHelper.formatReceiptText(
+            company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", taxRatePercent = 0.0),
+            invoice = inv,
+            items = items,
+            productsMap = productsMap,
+            customer = null,
+            paperWidthMm = 80,
+            documentType = DocumentType.INVOICE
+        )
+        assertFalse(noVatText.contains("TVA"))
+        assertTrue(noVatText.contains("114.50 DH"))
+
+        // Configured taxRatePercent = 20.0 -> TVA incluse shown, TOTAL TTC unchanged (114.50 DH)
+        val withVatText = BluetoothPrinterHelper.formatReceiptText(
+            company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", taxRatePercent = 20.0),
+            invoice = inv,
+            items = items,
+            productsMap = productsMap,
+            customer = null,
+            paperWidthMm = 80,
+            documentType = DocumentType.INVOICE
+        )
+        assertTrue(withVatText.contains("TVA INCL. (20%)"))
+        assertTrue(withVatText.contains("19.08 DH")) // 114.50 - (114.50 / 1.2) = 19.0833
+        assertTrue(withVatText.contains("TOTAL TTC"))
+        assertTrue(withVatText.contains("114.50 DH"))
+    }
+
+    // 28. Phase 5: Status labels (paid/partial/credit/cancelled) & ICE shown only when configured
+    @Test
+    fun corporateInvoiceStatus_cashPartialCreditAndCancelled() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 30.0, "Stock")
+        val p1 = dao.getProductById(1L)!!
+        val custId = repo.addCustomer("Epicerie Nour", "Tanger", "0622334455", "Boulevard Pasteur", "grossiste", "")
+
+        val paidInv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(p1, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+        val partialInv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(dao.getProductById(1L)!!, quantity = 4, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 20.0
+        ).getOrThrow()
+        val creditInv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(dao.getProductById(1L)!!, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 0.0
+        ).getOrThrow()
+        repo.cancelInvoice(creditInv.id, "Test cancel").getOrThrow()
+        val cancelledInv = dao.getInvoiceById(creditInv.id)!!
+
+        val unpaidCreditInv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(dao.getProductById(1L)!!, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "credit",
+            paidDhInput = 0.0
+        ).getOrThrow()
+
+        assertEquals("PAYÉE", InvoicePdfExporter.paymentStatusLabelFr(paidInv))
+        assertEquals("PAIEMENT PARTIEL", InvoicePdfExporter.paymentStatusLabelFr(partialInv))
+        assertEquals("CRÉDIT / IMPAYÉ", InvoicePdfExporter.paymentStatusLabelFr(unpaidCreditInv))
+        assertEquals("ANNULÉE", InvoicePdfExporter.paymentStatusLabelFr(cancelledInv))
+
+        val items = dao.getInvoiceItemsByInvoiceId(partialInv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+        val customer = dao.getAllCustomersOnce().first { it.id == custId }
+
+        // ICE omitted when blank, included when explicitly provided
+        val noIce = BluetoothPrinterHelper.formatReceiptText(
+            company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", ice = ""),
+            invoice = partialInv,
+            items = items,
+            productsMap = productsMap,
+            customer = customer,
+            paperWidthMm = 80,
+            documentType = DocumentType.INVOICE
+        )
+        assertFalse(noIce.contains("ICE:"))
+
+        val withIce = BluetoothPrinterHelper.formatReceiptText(
+            company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", ice = "002938475000012"),
+            invoice = partialInv,
+            items = items,
+            productsMap = productsMap,
+            customer = customer,
+            paperWidthMm = 80,
+            documentType = DocumentType.DELIVERY_NOTE
+        )
+        assertTrue(withIce.contains("ICE: 002938475000012"))
+        assertTrue(withIce.contains("BON DE LIVRAISON"))
+        assertFalse(withIce.contains("FACTURE"))
+    }
+
+    // 29. Phase 5.1: A4 table column ratios equal 0.48 / 0.13 / 0.20 / 0.19 and sum strictly to 1.00
+    @Test
+    fun a4ColumnRatios_sumToOne_andAllocateSafeHeaderWidths() {
+        val desc = InvoicePdfExporter.A4_COL_DESC_RATIO
+        val qty = InvoicePdfExporter.A4_COL_QTY_RATIO
+        val pu = InvoicePdfExporter.A4_COL_PU_RATIO
+        val tot = InvoicePdfExporter.A4_COL_TOT_RATIO
+
+        assertEquals(0.48f, desc, 0.0001f)
+        assertEquals(0.13f, qty, 0.0001f)
+        assertEquals(0.20f, pu, 0.0001f)
+        assertEquals(0.19f, tot, 0.0001f)
+        assertEquals(1.00f, desc + qty + pu + tot, 0.0001f)
+
+        // On A4 (595pt width - 2 * 36pt margins = 523pt content width)
+        val contentW = 595f - 72f
+        assertTrue(contentW * qty >= 67f)   // comfortable for QUANTITÉ
+        assertTrue(contentW * pu >= 104f)   // comfortable for PRIX UNITAIRE
+        assertTrue(contentW * tot >= 99f)   // comfortable for TOTAL (DH)
+    }
+
+    // --- Phase 6 Automated Verification Suite (7 Required Tests) ---
+
+    // P6-1: 5 units purchased at 13.00 DH, sold at 22.90 DH -> purchase 65.00, sales 114.50, profit 49.50
+    @Test
+    fun phase6_muesliExample_exactPurchaseSalesAndProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ",
+            nameFr = "Muesli 500g",
+            sku = "P6-MUE-500",
+            barcode = null,
+            categoryId = 1L,
+            netWeightG = 500,
+            saleUnit = "علبة",
+            purchasePriceDh = 13.00,
+            wholesalePriceDh = 22.90,
+            retailPriceDh = 28.00,
+            initialStock = 20.0,
+            minimumStock = 2.0
+        ).getOrThrow()
+        val muesli = dao.getProductById(muesliId)!!
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(muesli, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+        val summary = calculateInvoiceProfit(inv, items, productsMap)
+
+        assertEquals(65.00, summary.totalPurchaseCostDh, 0.001)
+        assertEquals(114.50, summary.totalSalesDh, 0.001)
+        assertEquals(49.50, summary.totalProfitDh, 0.001)
+        assertTrue(summary.hasCompleteCostData)
+        assertFalse(summary.hasLegacyFallback)
+        assertEquals(0, summary.missingCostItemsCount)
+    }
+
+    // P6-2: Multiple products -> total purchase cost, total sales, and total profit all exact
+    @Test
+    fun phase6_multipleProducts_exactTotalsAndProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-MULTI-M",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 20.0, minimumStock = 2.0
+        ).getOrThrow()
+        val oatId = repo.addProduct(
+            nameAr = "شوفان رقيق", nameFr = "Avoine Fine", sku = "P6-MULTI-O",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 6.50, wholesalePriceDh = 11.50, retailPriceDh = 14.00,
+            initialStock = 20.0, minimumStock = 2.0
+        ).getOrThrow()
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(dao.getProductById(muesliId)!!, quantity = 5, saleMode = "wholesale"), // cost 65.00, sale 114.50
+                CartItemModel(dao.getProductById(oatId)!!, quantity = 10, saleMode = "wholesale")    // cost 65.00, sale 115.00
+            ),
+            discountDh = 9.50, // net product sales = 229.50 - 9.50 = 220.00
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        val summary = state.invoiceProfitSummary(inv)
+
+        assertEquals(130.00, summary.totalPurchaseCostDh, 0.001)
+        assertEquals(220.00, summary.totalSalesDh, 0.001)
+        assertEquals(90.00, summary.totalProfitDh, 0.001)
+        assertEquals(220.00, state.invoiceProductSalesDh(inv), 0.001)
+        assertEquals(90.00, state.invoiceProfitDh(inv), 0.001)
+        assertTrue(summary.hasCompleteCostData)
+    }
+
+    // P6-3: Adding delivery/transportation charges (extraExpenseDh) must NOT change product profit
+    @Test
+    fun phase6_deliveryCharges_excludedFromProductProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-DELIV-M",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 30.0, minimumStock = 2.0
+        ).getOrThrow()
+        val muesli = dao.getProductById(muesliId)!!
+
+        val invNoDelivery = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(muesli, quantity = 5, saleMode = "wholesale")),
+            extraExpenseDh = 0.0,
+            paymentMethod = "cash"
+        ).getOrThrow()
+        val invWithDelivery = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(dao.getProductById(muesliId)!!, quantity = 5, saleMode = "wholesale")),
+            extraExpenseDh = 50.0,
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        assertEquals(114.50, invNoDelivery.totalDh, 0.001)
+        assertEquals(164.50, invWithDelivery.totalDh, 0.001)
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        val noDelSummary = state.invoiceProfitSummary(invNoDelivery)
+        val withDelSummary = state.invoiceProfitSummary(invWithDelivery)
+
+        assertEquals(noDelSummary.totalPurchaseCostDh, withDelSummary.totalPurchaseCostDh, 0.001)
+        assertEquals(noDelSummary.totalSalesDh, withDelSummary.totalSalesDh, 0.001)
+        assertEquals(noDelSummary.totalProfitDh, withDelSummary.totalProfitDh, 0.001)
+        assertEquals(49.50, withDelSummary.totalProfitDh, 0.001)
+        assertEquals(99.00, state.grossMarginDh, 0.001)
+    }
+
+    // P6-4: Adding general operating expenses must NOT change product profit
+    @Test
+    fun phase6_generalExpenses_excludedFromProductProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-EXP-M",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 20.0, minimumStock = 2.0
+        ).getOrThrow()
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(dao.getProductById(muesliId)!!, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val beforeState = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        repo.addExpense("transport", 120.0, "Frais transport camion")
+        repo.addExpense("other", 30.0, "Charges generales")
+
+        val afterState = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+
+        assertEquals(49.50, beforeState.invoiceProfitDh(inv), 0.001)
+        assertEquals(49.50, afterState.invoiceProfitDh(inv), 0.001)
+        assertEquals(49.50, afterState.grossMarginDh, 0.001)
+        assertEquals(150.00, afterState.totalExpensesDh, 0.001)
+        assertEquals(-100.50, afterState.netProfitDh, 0.001)
+    }
+
+    // P6-5: Editing a product's purchase price must NOT change historical invoice profit
+    @Test
+    fun phase6_editPurchasePrice_doesNotChangeHistoricalInvoiceProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-HIST-M",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 20.0, minimumStock = 2.0
+        ).getOrThrow()
+        val prod = dao.getProductById(muesliId)!!
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(prod, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        // Edit catalog purchase price from 13.00 -> 18.50 DH
+        assertTrue(repo.updateProduct(prod.copy(purchasePriceDh = 18.50)).isSuccess)
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        val summary = state.invoiceProfitSummary(inv)
+
+        assertEquals(65.00, summary.totalPurchaseCostDh, 0.001)
+        assertEquals(114.50, summary.totalSalesDh, 0.001)
+        assertEquals(49.50, summary.totalProfitDh, 0.001)
+        assertFalse(summary.hasLegacyFallback)
+    }
+
+    // P6-6: Customer-facing documents never display purchase prices, costs, or profit figures
+    @Test
+    fun phase6_customerDocuments_neverExposePurchaseCostOrProfit() = runBlocking {
+        val dao = db.allouDao()
+        val muesliId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-PRIV-M",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 20.0, minimumStock = 2.0
+        ).getOrThrow()
+        val custId = repo.addCustomer("Client Confidentiel", "Tanger", "0611111111", "Centre", "grossiste", "")
+        val customer = dao.getAllCustomersOnce().first { it.id == custId }
+        val inv = repo.issueInvoice(
+            customerId = custId,
+            cartItems = listOf(CartItemModel(dao.getProductById(muesliId)!!, quantity = 5, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val productsMap = dao.getAllProductsOnce().associateBy { it.id }
+        val company = CompanyInvoiceInfo(name = "ALLOU FOOD", address = "Tanger", phone = "0539000000")
+
+        val forbiddenTerms = listOf(
+            "achat", "purchase", "coût", "cout", "bénéfice", "benefice",
+            "marge", "profit", "الشراء", "الربح", "هامش",
+            "13.00", "65.00", "49.50"
+        )
+
+        val docs = listOf(
+            BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 80, DocumentType.INVOICE),
+            BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 58, DocumentType.INVOICE),
+            BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 80, DocumentType.DELIVERY_NOTE),
+            BluetoothPrinterHelper.formatReceiptText(company, inv, items, productsMap, customer, 58, DocumentType.DELIVERY_NOTE)
+        )
+        for (doc in docs) {
+            val lower = doc.lowercase(Locale.ROOT)
+            for (term in forbiddenTerms) {
+                assertFalse("Customer document leaked '$term':\n$doc", lower.contains(term.lowercase(Locale.ROOT)))
+            }
+        }
+
+        // Also check InvoicePdfExporter.kt source contains zero cost/profit references
+        val pdfSource = File("src/main/java/com/example/ui/util/InvoicePdfExporter.kt").takeIf { it.exists() }
+            ?: File("app/src/main/java/com/example/ui/util/InvoicePdfExporter.kt")
+        if (pdfSource.exists()) {
+            val srcLower = pdfSource.readText(Charsets.UTF_8).lowercase(Locale.ROOT)
+            listOf("unitcostdh", "purchasepricedh", "totalprofit", "bénéfice", "الربح", "total achat").forEach { token ->
+                assertFalse("InvoicePdfExporter leaked forbidden token '$token'", srcLower.contains(token))
+            }
+        }
+    }
+
+    // P6-7: Missing purchase costs produce incomplete profit status
+    @Test
+    fun phase6_missingPurchaseCost_marksProfitIncomplete() = runBlocking {
+        val dao = db.allouDao()
+        val pricedId = repo.addProduct(
+            nameAr = "موسلي 500غ", nameFr = "Muesli 500g", sku = "P6-INC-OK",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 13.00, wholesalePriceDh = 22.90, retailPriceDh = 28.00,
+            initialStock = 10.0, minimumStock = 1.0
+        ).getOrThrow()
+        val missingId = repo.addProduct(
+            nameAr = "منتج بلا سعر شراء", nameFr = "Produit sans achat", sku = "P6-INC-ZERO",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 0.0, wholesalePriceDh = 20.00, retailPriceDh = 25.00,
+            initialStock = 10.0, minimumStock = 1.0
+        ).getOrThrow()
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(dao.getProductById(pricedId)!!, quantity = 2, saleMode = "wholesale"),
+                CartItemModel(dao.getProductById(missingId)!!, quantity = 3, saleMode = "wholesale")
+            ),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        val summary = state.invoiceProfitSummary(inv)
+
+        assertFalse(summary.hasCompleteCostData)
+        assertEquals(1, summary.missingCostItemsCount)
+        assertFalse(state.invoiceHasCompleteCostData(inv.id))
+        assertFalse(state.hasCompleteCostData)
+    }
+
+    // --- Phase 6.1 Regression Suite: Critical Purchase Cost Data Flow Fix (10 Required Tests) ---
+
+    // P6.1-1: Purchase price transfers cleanly from shipped catalog to POS cart items
+    @Test
+    fun phase61_purchasePriceTransfersFromCatalogToPosCart() = runBlocking {
+        val products = repo.products.first()
+        assertEquals(6, products.size)
+        val p1 = products.first { it.sku == "MUS-500-SEC" }   // purchase 14.50, wholesale 22.90
+        val p5 = products.first { it.sku == "OAT-500-GROS" }  // purchase 8.50, wholesale 13.50
+
+        val state = AllouUiState(
+            products = products,
+            allProducts = products,
+            cartQuantities = mapOf(p1.id to 3, p5.id to 4),
+            saleMode = "wholesale"
+        )
+        val cart = state.cartItems
+        assertEquals(2, cart.size)
+        assertEquals(14.50, cart.first { it.product.id == p1.id }.unitCostDh!!, 0.001)
+        assertEquals(8.50, cart.first { it.product.id == p5.id }.unitCostDh!!, 0.001)
+        // Cart cost = (3 * 14.50) + (4 * 8.50) = 43.50 + 34.00 = 77.50
+        assertEquals(77.50, state.cartCostDh, 0.001)
+        // Cart subtotal = (3 * 22.90) + (4 * 13.50) = 68.70 + 54.00 = 122.70
+        assertEquals(122.70, state.cartSubtotalDh, 0.001)
+        assertEquals(45.20, state.cartProfitDh, 0.001)
+    }
+
+    // P6.1-2: Purchase price is saved as unit_cost_dh on invoice creation (0.0 -> NULL, never selling price)
+    @Test
+    fun phase61_purchasePriceSavedCorrectlyOnInvoiceCreation() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90
+        val zeroCostId = repo.addProduct(
+            nameAr = "منتج بلا تكلفة", nameFr = "Sans cout", sku = "P61-ZERO",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 0.0, wholesalePriceDh = 20.0, retailPriceDh = 25.0,
+            initialStock = 10.0, minimumStock = 1.0
+        ).getOrThrow()
+        val pZero = dao.getProductById(zeroCostId)!!
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(p1, quantity = 2, saleMode = "wholesale"),
+                CartItemModel(pZero, quantity = 1, saleMode = "wholesale")
+            ),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val items = dao.getInvoiceItemsByInvoiceId(inv.id)
+        val savedP1 = items.first { it.productId == p1.id }
+        val savedZero = items.first { it.productId == pZero.id }
+
+        assertEquals(14.50, savedP1.unitCostDh!!, 0.001)
+        assertNotEquals(savedP1.unitPriceDh, savedP1.unitCostDh)
+        // Must store NULL (never 0.0 and never selling price 20.0) when catalog purchase cost is missing
+        assertNull(savedZero.unitCostDh)
+    }
+
+    // P6.1-3: Real shipped ALLOU FOOD catalog produces non-zero COGS and exact gross profit
+    @Test
+    fun phase61_cogsNonZeroWithShippedCatalogProducts() = runBlocking {
+        val dao = db.allouDao()
+        // Stock all 6 real ALLOU FOOD products
+        (1L..6L).forEach { repo.recordProductStockMovement(it, "in", 20.0, "Stock initial") }
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90
+        val p2 = dao.getProductById(2L)!! // purchase 15.00, wholesale 22.90
+        val p3 = dao.getProductById(3L)!! // purchase 16.50, wholesale 25.50
+        val p4 = dao.getProductById(4L)!! // purchase 17.00, wholesale 26.00
+        val p5 = dao.getProductById(5L)!! // purchase 8.50, wholesale 13.50
+        val p6 = dao.getProductById(6L)!! // purchase 8.50, wholesale 13.50
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(p1, quantity = 3, saleMode = "wholesale"), // sell 68.70, cost 43.50
+                CartItemModel(p2, quantity = 2, saleMode = "wholesale"), // sell 45.80, cost 30.00
+                CartItemModel(p3, quantity = 2, saleMode = "wholesale"), // sell 51.00, cost 33.00
+                CartItemModel(p4, quantity = 2, saleMode = "wholesale"), // sell 52.00, cost 34.00
+                CartItemModel(p5, quantity = 4, saleMode = "wholesale"), // sell 54.00, cost 34.00
+                CartItemModel(p6, quantity = 4, saleMode = "wholesale")  // sell 54.00, cost 34.00
+            ),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        // Total sell = 325.50, Total COGS = 208.50, Total profit = 117.00
+        val state = AllouUiState(
+            products = repo.products.first(),
+            allProducts = dao.getAllProductsOnce(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        assertTrue(state.totalCogsDh > 0.0)
+        assertEquals(208.50, state.totalCogsDh, 0.001)
+        assertEquals(325.50, state.totalProductSalesDh, 0.001)
+        assertEquals(117.00, state.grossMarginDh, 0.001)
+        assertEquals(117.00, state.invoiceProfitSummary(inv).totalProfitDh, 0.001)
+        assertTrue(state.hasCompleteCostData)
+        assertEquals(0, state.missingCostItemsCount)
+    }
+
+    // P6.1-4: Existing NULL and 0.0 snapshots are resolved at read time AND safely backfilled with auto-backup
+    @Test
+    fun phase61_existingNullAndZeroSnapshots_safelyBackfilledWithBackup() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        repo.recordProductStockMovement(2L, "in", 10.0, "Stock")
+        val custId = repo.addCustomer("Client Test Backfill", "Tanger", "0600000099")
+
+        // Simulate legacy INV-2026-0001 with one NULL cost and one 0.0 cost (the exact reported bug!)
+        val invId = dao.insertInvoice(
+            InvoiceEntity(
+                invoiceNumber = "INV-2026-0001",
+                invoiceType = "sale",
+                customerId = custId,
+                invoiceDate = "2026-12-25 10:00",
+                subtotalDh = 229.00,
+                discountDh = 0.0,
+                extraExpenseDh = 0.0,
+                totalDh = 229.00,
+                paidDh = 100.0,
+                paymentStatus = "partial",
+                paymentMethod = "credit",
+                status = "confirmed",
+                createdAt = "2026-12-25 10:00"
+            )
+        )
+        dao.insertInvoiceItems(
+            listOf(
+                InvoiceItemEntity(invoiceId = invId, productId = 1L, quantity = 5.0, unitPriceDh = 22.90, unitCostDh = null, lineTotalDh = 114.50),
+                InvoiceItemEntity(invoiceId = invId, productId = 2L, quantity = 5.0, unitPriceDh = 22.90, unitCostDh = 0.0, lineTotalDh = 114.50)
+            )
+        )
+        val stock1Before = dao.getProductById(1L)!!.currentStock
+        val stock2Before = dao.getProductById(2L)!!.currentStock
+
+        // Even BEFORE running backfill, resolveItemUnitCostDh rescues BOTH NULL and 0.0 from catalog!
+        val beforeState = AllouUiState(
+            products = repo.products.first(),
+            allProducts = dao.getAllProductsOnce(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        // Expected COGS = (5 * 14.50) + (5 * 15.00) = 72.50 + 75.00 = 147.50
+        assertEquals(147.50, beforeState.totalCogsDh, 0.001)
+        assertEquals(81.50, beforeState.grossMarginDh, 0.001)
+        assertTrue(beforeState.hasCompleteCostData)
+
+        // Now run transactional safe backfill with backup
+        val backfilled = repo.backfillMissingInvoiceItemCosts(context)
+        assertEquals(2, backfilled)
+
+        val afterItems = dao.getInvoiceItemsByInvoiceId(invId)
+        assertEquals(14.50, afterItems.first { it.productId == 1L }.unitCostDh!!, 0.001)
+        assertEquals(15.00, afterItems.first { it.productId == 2L }.unitCostDh!!, 0.001)
+        // Verify zero unintended mutations to stock, selling prices, customer balance, or invoice ID
+        assertEquals(stock1Before, dao.getProductById(1L)!!.currentStock, 0.001)
+        assertEquals(stock2Before, dao.getProductById(2L)!!.currentStock, 0.001)
+        assertEquals(229.00, dao.getInvoiceById(invId)!!.totalDh, 0.001)
+        assertEquals(100.00, dao.getInvoiceById(invId)!!.paidDh, 0.001)
+        assertEquals(0, dao.countBackfillableInvoiceItems())
+
+        val backupsDir = File(context.filesDir, "backups")
+        assertTrue(backupsDir.exists() && backupsDir.listFiles()?.isNotEmpty() == true)
+        assertTrue(dao.getAllActivityLogsOnce().any { it.action == "COST_SNAPSHOT_BACKFILL" })
+    }
+
+    // P6.1-5: Valid historical unit_cost_dh snapshots are NEVER overwritten by backfill
+    @Test
+    fun phase61_validHistoricalSnapshotsNeverOverwritten() = runBlocking {
+        val dao = db.allouDao()
+        val invId = dao.insertInvoice(
+            InvoiceEntity(
+                invoiceNumber = "INV-2026-SNAP",
+                invoiceType = "sale",
+                invoiceDate = "2026-12-20 10:00",
+                subtotalDh = 137.40,
+                totalDh = 137.40,
+                paidDh = 137.40,
+                paymentStatus = "paid",
+                status = "confirmed",
+                createdAt = "2026-12-20 10:00"
+            )
+        )
+        // Product 1 catalog purchasePriceDh is 14.50, but valid historical snapshot is 12.00
+        // Product 2 catalog purchasePriceDh is 15.00, and legacy row has 0.0
+        dao.insertInvoiceItems(
+            listOf(
+                InvoiceItemEntity(invoiceId = invId, productId = 1L, quantity = 3.0, unitPriceDh = 22.90, unitCostDh = 12.00, lineTotalDh = 68.70),
+                InvoiceItemEntity(invoiceId = invId, productId = 2L, quantity = 3.0, unitPriceDh = 22.90, unitCostDh = 0.0, lineTotalDh = 68.70)
+            )
+        )
+
+        val updated = repo.backfillMissingInvoiceItemCosts(context)
+        assertEquals(1, updated)
+
+        val items = dao.getInvoiceItemsByInvoiceId(invId)
+        assertEquals(12.00, items.first { it.productId == 1L }.unitCostDh!!, 0.001)
+        assertEquals(15.00, items.first { it.productId == 2L }.unitCostDh!!, 0.001)
+    }
+
+    // P6.1-6: Editing catalog purchase/selling prices does NOT change historical profits
+    @Test
+    fun phase61_editingCatalogPrices_preservesHistoricalProfits() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(p1, quantity = 4, saleMode = "wholesale")), // sell 91.60, cost 58.00, profit 33.60
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        repo.updateProduct(p1.copy(purchasePriceDh = 19.00, wholesalePriceDh = 30.00))
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            allProducts = dao.getAllProductsOnce(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        val summary = state.invoiceProfitSummary(inv)
+        assertEquals(58.00, summary.totalPurchaseCostDh, 0.001)
+        assertEquals(91.60, summary.totalSalesDh, 0.001)
+        assertEquals(33.60, summary.totalProfitDh, 0.001)
+        assertFalse(summary.hasLegacyFallback)
+    }
+
+    // P6.1-7: Delivery charges (extraExpenseDh) do NOT affect product profit or COGS
+    @Test
+    fun phase61_deliveryChargesDoNotAffectProductProfit() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val p1 = dao.getProductById(1L)!! // purchase 14.50, wholesale 22.90
+
+        repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(p1, quantity = 4, saleMode = "wholesale")),
+            extraExpenseDh = 45.00,
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            allProducts = dao.getAllProductsOnce(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        assertEquals(136.60, state.totalSalesDh, 0.001)        // billed total includes 45 DH delivery
+        assertEquals(91.60, state.totalProductSalesDh, 0.001)  // product sales excludes delivery
+        assertEquals(58.00, state.totalCogsDh, 0.001)
+        assertEquals(33.60, state.grossMarginDh, 0.001)
+        assertEquals(33.60, state.netProfitDh, 0.001)
+    }
+
+    // P6.1-8: Missing costs stay incomplete and are never falsely treated as valid zero
+    @Test
+    fun phase61_missingCostsRemainIncomplete_neverZero() = runBlocking {
+        val dao = db.allouDao()
+        val noCostId = repo.addProduct(
+            nameAr = "بلا سعر شراء", nameFr = "Sans prix achat", sku = "P61-MISSING",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 0.0, wholesalePriceDh = 20.00, retailPriceDh = 25.00,
+            initialStock = 10.0, minimumStock = 1.0
+        ).getOrThrow()
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(CartItemModel(dao.getProductById(noCostId)!!, quantity = 2, saleMode = "wholesale")),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        // Backfill must NOT touch it because catalog cost is 0.0
+        assertEquals(0, repo.backfillMissingInvoiceItemCosts(context))
+        assertNull(dao.getInvoiceItemsByInvoiceId(inv.id).single().unitCostDh)
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            allProducts = dao.getAllProductsOnce(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first()
+        )
+        assertFalse(state.hasCompleteCostData)
+        assertFalse(state.invoiceHasCompleteCostData(inv.id))
+        assertEquals(1, state.missingCostItemsCount)
+    }
+
+    // P6.1-9: Expenses & Profit screen reconciles COGS accurately including archived products
+    @Test
+    fun phase61_expensesAndProfitScreen_reconcilesCogsIncludingArchivedProducts() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(3L, "in", 10.0, "Stock")
+        val p3 = dao.getProductById(3L)!! // purchase 16.50, wholesale 25.50
+
+        // Simulate legacy invoice item with NULL cost on a product that is later archived (is_active = 0)
+        val invId = dao.insertInvoice(
+            InvoiceEntity(
+                invoiceNumber = "INV-2026-ARCH",
+                invoiceType = "sale",
+                invoiceDate = "2026-12-25 11:00",
+                subtotalDh = 102.00,
+                extraExpenseDh = 15.00,
+                totalDh = 117.00,
+                paidDh = 117.00,
+                paymentStatus = "paid",
+                status = "confirmed",
+                createdAt = "2026-12-25 11:00"
+            )
+        )
+        dao.insertInvoiceItems(
+            listOf(
+                InvoiceItemEntity(invoiceId = invId, productId = p3.id, quantity = 4.0, unitPriceDh = 25.50, unitCostDh = null, lineTotalDh = 102.00)
+            )
+        )
+        repo.deleteProduct(p3.id) // Soft-delete -> hidden from observeProducts(), present in observeAllProducts()
+        repo.addExpense("transport", 20.00, "Carburant")
+
+        val state = AllouUiState(
+            products = repo.products.first(),
+            allProducts = repo.allProducts.first(),
+            invoices = repo.invoices.first(),
+            invoiceItems = repo.invoiceItems.first(),
+            expenses = repo.expenses.first()
+        )
+        // Archived product must be absent from active catalog but present in allProductsMap!
+        assertFalse(state.productsMap.containsKey(p3.id))
+        assertTrue(state.allProductsMap.containsKey(p3.id))
+        // COGS = 4 * 16.50 = 66.00; Product sales = 102.00; Gross = 36.00; Expenses = 20.00; Net = 16.00
+        assertEquals(102.00, state.totalProductSalesDh, 0.001)
+        assertEquals(66.00, state.totalCogsDh, 0.001)
+        assertEquals(36.00, state.grossMarginDh, 0.001)
+        assertEquals(20.00, state.totalExpensesDh, 0.001)
+        assertEquals(16.00, state.netProfitDh, 0.001)
+        assertTrue(state.hasCompleteCostData)
+    }
+
+    // P6.1-10: Backup & Restore preserve exact purchase cost snapshots (positive & NULL)
+    @Test
+    fun phase61_backupAndRestorePreservePurchaseCostSnapshots() = runBlocking {
+        val dao = db.allouDao()
+        repo.recordProductStockMovement(1L, "in", 10.0, "Stock")
+        val noCostId = repo.addProduct(
+            nameAr = "بلا سعر", nameFr = "Sans prix", sku = "P61-BKP-ZERO",
+            barcode = null, categoryId = 1L, netWeightG = 500, saleUnit = "علبة",
+            purchasePriceDh = 0.0, wholesalePriceDh = 18.00, retailPriceDh = 22.00,
+            initialStock = 5.0, minimumStock = 1.0
+        ).getOrThrow()
+
+        val inv = repo.issueInvoice(
+            customerId = null,
+            cartItems = listOf(
+                CartItemModel(dao.getProductById(1L)!!, quantity = 3, saleMode = "wholesale"),
+                CartItemModel(dao.getProductById(noCostId)!!, quantity = 2, saleMode = "wholesale")
+            ),
+            paymentMethod = "cash"
+        ).getOrThrow()
+
+        val jsonText = repo.createJsonBackupFile(context).readText(Charsets.UTF_8)
+        val report = repo.verifyBackupJson(jsonText)
+        assertTrue(report.isValid)
+        assertEquals(1, report.legacyCostFallbackItems) // the NULL item
+
+        // Reset transactional data and restore from JSON
+        dao.clearPayments()
+        dao.clearInvoiceItems()
+        dao.clearInvoices()
+        val restoreRes = repo.restoreFullBackup(context, jsonText)
+        assertTrue(restoreRes.isSuccess)
+
+        val restoredItems = dao.getInvoiceItemsByInvoiceId(inv.id)
+        assertEquals(14.50, restoredItems.first { it.productId == 1L }.unitCostDh!!, 0.001)
+        assertNull(restoredItems.first { it.productId == noCostId }.unitCostDh)
+
+        // Confirm unitCostDh helper never swallows 0.0
+        val syntheticZeroItem = InvoiceItemEntity(invoiceId = inv.id, productId = 1L, quantity = 1.0, unitPriceDh = 22.90, unitCostDh = 0.0, lineTotalDh = 22.90)
+        val (resolved, usedFallback) = resolveItemUnitCostDh(syntheticZeroItem, dao.getAllProductsOnce().associateBy { it.id })
+        assertEquals(14.50, resolved, 0.001)
+        assertTrue(usedFallback)
+    }
+
+    @Test
+    fun adminManagement_freshSeedUsesAhmedOubllaAndMigratesLegacyAdminNames() = runBlocking {
+        val dao = db.allouDao()
+
+        // 1. Fresh seed uses "أحمد أوبلا"
+        val seededAdmin = dao.getUserById(1L)!!
+        assertEquals("admin", seededAdmin.username)
+        assertEquals("أحمد أوبلا", seededAdmin.fullName)
+
+        // 2. Legacy "أحمد علّو" as @admin is automatically replaced on ensureSeeded()
+        dao.updateUser(seededAdmin.copy(fullName = "أحمد علّو"))
+        repo.addUser("lahcen oublla", "lahcen", "pass123", 1L, "").getOrThrow()
+        repo.ensureSeeded()
+        assertEquals("أحمد أوبلا", dao.getUserById(1L)!!.fullName)
+
+        // 3. Legacy "ALLOU FOOD Admin" as @admin is also replaced
+        dao.updateUser(dao.getUserById(1L)!!.copy(fullName = "ALLOU FOOD Admin"))
+        repo.ensureSeeded()
+        assertEquals("أحمد أوبلا", dao.getUserById(1L)!!.fullName)
+
+        // 4. Custom owner-chosen name is NEVER overwritten
+        repo.updateUser(dao.getUserById(1L)!!.copy(fullName = "لحسن أوبلا")).getOrThrow()
+        repo.ensureSeeded()
+        assertEquals("لحسن أوبلا", dao.getUserById(1L)!!.fullName)
+        assertEquals("lahcen oublla", dao.observeUsers().first().first { it.username == "lahcen" }.fullName)
+    }
+
+    @Test
+    fun adminManagement_ownerCanEditAndDeleteAdminWhenAnotherAdminExistsAndLastAdminIsProtected() = runBlocking {
+        val dao = db.allouDao()
+        val primaryAdmin = dao.getUserById(1L)!!
+
+        // Sole remaining admin cannot be deleted or downgraded
+        val deleteSole = repo.deleteUser(primaryAdmin.id)
+        assertTrue(deleteSole.isFailure)
+        assertEquals("LAST_ADMIN_PROTECTED", deleteSole.exceptionOrNull()?.message)
+
+        val downgradeSole = repo.updateUser(primaryAdmin.copy(roleId = 5L))
+        assertTrue(downgradeSole.isFailure)
+        assertEquals("LAST_ADMIN_PROTECTED", downgradeSole.exceptionOrNull()?.message)
+
+        // Owner can still rename/edit the sole admin & update password
+        val updatedRes = repo.updateUser(primaryAdmin.copy(fullName = "أحمد أوبلا المدير", phone = "+212 600-111222"), "newpass")
+        assertTrue(updatedRes.isSuccess)
+        val afterEdit = dao.getUserById(primaryAdmin.id)!!
+        assertEquals("أحمد أوبلا المدير", afterEdit.fullName)
+        assertEquals("+212 600-111222", afterEdit.phone)
+        assertTrue(afterEdit.passwordHash != primaryAdmin.passwordHash)
+
+        // Once another admin exists, owner can delete the original @admin account completely
+        val lahcenId = repo.addUser("lahcen oublla", "lahcen", "secret", 1L, "").getOrThrow()
+        val deleteAdminRes = repo.deleteUser(primaryAdmin.id)
+        assertTrue(deleteAdminRes.isSuccess)
+        assertNull(dao.getUserById(primaryAdmin.id))
+        assertNotNull(dao.getUserById(lahcenId))
+
+        // And now lahcen is the sole remaining admin and is safely protected
+        assertTrue(repo.deleteUser(lahcenId).isFailure)
+    }
 }
+
+
+
+

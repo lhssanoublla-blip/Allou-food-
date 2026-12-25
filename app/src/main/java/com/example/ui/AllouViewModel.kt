@@ -28,6 +28,7 @@ enum class AppTab(val route: String) {
 
 enum class MoreSubScreen {
     NONE,
+    AI_ASSISTANT,
     INVOICES,
     CUSTOMERS,
     EXPENSES,
@@ -46,6 +47,80 @@ data class ReceiptPreviewState(
     val items: List<InvoiceItemEntity>,
     val customerName: String
 )
+
+data class InvoiceProfitSummary(
+    val totalPurchaseCostDh: Double,
+    val totalSalesDh: Double,
+    val totalProfitDh: Double,
+    val marginPercent: Double,
+    val hasCompleteCostData: Boolean,
+    val hasLegacyFallback: Boolean,
+    val missingCostItemsCount: Int
+)
+
+/**
+ * Resolve an invoice line item's purchase unit cost in DH.
+ *
+ * Precedence:
+ * 1. Valid positive historical snapshot saved on `invoice_items.unit_cost_dh` (> 0.0).
+ * 2. Fallback to the product catalog's positive `purchase_price_dh` (> 0.0) when the snapshot
+ *    is NULL or invalid (`<= 0.0`, e.g. from pre-v3 migration before catalog costs were entered).
+ * 3. Otherwise returns `0.0` flagged as fallback/missing so callers mark profit incomplete rather
+ *    than silently treating cost as valid zero.
+ */
+fun resolveItemUnitCostDh(
+    item: InvoiceItemEntity,
+    productsMap: Map<Long, ProductEntity>
+): Pair<Double, Boolean> {
+    val saved = item.unitCostDh
+    if (saved != null && saved > 0.0) {
+        return saved to false
+    }
+    val catalogCost = productsMap[item.productId]?.purchasePriceDh
+    if (catalogCost != null && catalogCost > 0.0) {
+        return catalogCost to true
+    }
+    return 0.0 to true
+}
+
+fun calculateInvoiceProfit(
+    invoice: InvoiceEntity,
+    items: List<InvoiceItemEntity>,
+    productsMap: Map<Long, ProductEntity>
+): InvoiceProfitSummary {
+    val grossProducts = if (items.isNotEmpty()) items.sumOf { it.lineTotalDh } else invoice.subtotalDh
+    // Strictly excludes delivery/transportation charges (extraExpenseDh) and general operating expenses
+    val productSales = (grossProducts - invoice.discountDh).coerceAtLeast(0.0)
+    var purchaseCost = 0.0
+    var hasLegacyFallback = false
+    var missingCount = 0
+
+    for (item in items) {
+        val (unitCost, usedFallback) = resolveItemUnitCostDh(item, productsMap)
+        if (usedFallback) {
+            hasLegacyFallback = true
+        }
+        if (unitCost <= 0.0) {
+            missingCount++
+        }
+        purchaseCost += unitCost * item.quantity
+    }
+
+    val profit = productSales - purchaseCost
+    val marginPct = if (productSales > 0.009) (profit / productSales) * 100.0 else 0.0
+    val complete = items.isNotEmpty() && missingCount == 0
+
+    return InvoiceProfitSummary(
+        totalPurchaseCostDh = purchaseCost,
+        totalSalesDh = productSales,
+        totalProfitDh = profit,
+        marginPercent = marginPct,
+        hasCompleteCostData = complete,
+        hasLegacyFallback = hasLegacyFallback,
+        missingCostItemsCount = missingCount
+    )
+}
+
 
 data class InventoryAnalyticsState(
     val summary: InventorySummaryRow = InventorySummaryRow(),
@@ -66,6 +141,7 @@ data class AllouUiState(
     val users: List<UserEntity> = emptyList(),
     val categories: List<ProductCategoryEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
+    val allProducts: List<ProductEntity> = emptyList(),
     val rawMaterials: List<RawMaterialEntity> = emptyList(),
     val customers: List<CustomerEntity> = emptyList(),
     val productionBatches: List<ProductionBatchEntity> = emptyList(),
@@ -87,6 +163,7 @@ data class AllouUiState(
     val snackMessage: String? = null
 ) {
     val productsMap: Map<Long, ProductEntity> get() = products.associateBy { it.id }
+    val allProductsMap: Map<Long, ProductEntity> get() = (if (allProducts.isNotEmpty()) allProducts else products).associateBy { it.id }
     val customersMap: Map<Long, CustomerEntity> get() = customers.associateBy { it.id }
     val categoriesMap: Map<Long, ProductCategoryEntity> get() = categories.associateBy { it.id }
     val rawMaterialsMap: Map<Long, RawMaterialEntity> get() = rawMaterials.associateBy { it.id }
@@ -120,6 +197,9 @@ data class AllouUiState(
     val totalSalesDh: Double
         get() = confirmedInvoices.sumOf { it.totalDh }
 
+    val totalProductSalesDh: Double
+        get() = confirmedInvoices.sumOf { invoiceProductSalesDh(it) }
+
     val totalDiscountsDh: Double
         get() = confirmedInvoices.sumOf { it.discountDh }
 
@@ -127,36 +207,100 @@ data class AllouUiState(
         get() = expenses.sumOf { it.amountDh }
 
     /**
+     * Exact product-level profit summary for an invoice (owner-only, never printed on customer docs).
+     *
+     * Rules:
+     * - Purchase cost = SUM(quantity * saved unit_cost_dh snapshot; fallback to product.purchasePriceDh ONLY for legacy null rows).
+     * - Product sales = SUM(line_total_dh) - invoice.discountDh (STRICTLY excludes delivery/transportation charges `extraExpenseDh` and general expenses).
+     * - Product profit = Product sales - Purchase cost.
+     * - Missing purchase cost (<= 0.0) marks the calculation incomplete; cost is never assumed to be valid zero.
+     */
+    fun invoiceProfitSummary(invoice: InvoiceEntity): InvoiceProfitSummary =
+        calculateInvoiceProfit(
+            invoice = invoice,
+            items = invoiceItems.filter { it.invoiceId == invoice.id },
+            productsMap = allProductsMap
+        )
+
+    fun invoiceCostDh(invoiceId: Long): Double = invoiceItems
+        .filter { it.invoiceId == invoiceId }
+        .sumOf { item ->
+            val (cost, _) = resolveItemUnitCostDh(item, allProductsMap)
+            cost * item.quantity
+        }
+
+    fun invoiceProductSalesDh(invoice: InvoiceEntity): Double {
+        val items = invoiceItems.filter { it.invoiceId == invoice.id }
+        val grossProducts = if (items.isNotEmpty()) items.sumOf { it.lineTotalDh } else invoice.subtotalDh
+        return (grossProducts - invoice.discountDh).coerceAtLeast(0.0)
+    }
+
+    fun invoiceProfitDh(invoice: InvoiceEntity): Double =
+        invoiceProductSalesDh(invoice) - invoiceCostDh(invoice.id)
+
+    fun invoiceMarginPercent(invoice: InvoiceEntity): Double {
+        val productSales = invoiceProductSalesDh(invoice)
+        return if (productSales > 0.009) (invoiceProfitDh(invoice) / productSales) * 100.0 else 0.0
+    }
+
+    fun invoiceHasLegacyCostFallback(invoiceId: Long): Boolean =
+        invoiceItems.any { it.invoiceId == invoiceId && (it.unitCostDh == null || it.unitCostDh <= 0.0) }
+
+    fun invoiceHasCompleteCostData(invoiceId: Long): Boolean {
+        val items = invoiceItems.filter { it.invoiceId == invoiceId }
+        if (items.isEmpty()) return false
+        return items.all { item ->
+            val (cost, _) = resolveItemUnitCostDh(item, allProductsMap)
+            cost > 0.0
+        }
+    }
+
+    /**
      * Real Cost of Goods Sold (COGS) calculated from saved per-line historical cost snapshots
      * (`invoice_items.unit_cost_dh`). Falls back safely to the product's current `purchase_price_dh`
-     * only for legacy rows without a recorded cost snapshot.
+     * only for legacy rows whose snapshot is NULL or invalid (`<= 0.0`).
      */
     val totalCogsDh: Double
-        get() {
-            val confirmedIds = confirmedInvoices.map { it.id }.toSet()
-            return invoiceItems
-                .filter { confirmedIds.contains(it.invoiceId) }
-                .sumOf { item ->
-                    val cost = item.unitCostDh ?: productsMap[item.productId]?.purchasePriceDh ?: 0.0
-                    cost * item.quantity
-                }
-        }
+        get() = confirmedInvoices.sumOf { invoiceCostDh(it.id) }
 
     val legacyCostFallbackItemsCount: Int
         get() {
             val confirmedIds = confirmedInvoices.map { it.id }.toSet()
-            return invoiceItems.count { confirmedIds.contains(it.invoiceId) && it.unitCostDh == null }
+            return invoiceItems.count {
+                confirmedIds.contains(it.invoiceId) && (it.unitCostDh == null || it.unitCostDh <= 0.0)
+            }
+        }
+
+    val missingCostItemsCount: Int
+        get() {
+            val confirmedIds = confirmedInvoices.map { it.id }.toSet()
+            return invoiceItems.count { item ->
+                if (!confirmedIds.contains(item.invoiceId)) false
+                else {
+                    val (cost, _) = resolveItemUnitCostDh(item, allProductsMap)
+                    cost <= 0.0
+                }
+            }
         }
 
     /**
-     * Actual Net Profit = Gross Sales (excluding extra fees if needed, using totalDh) - COGS - Operating Expenses.
-     * Note: totalDh already subtracts discounts!
+     * True only when there is at least one confirmed sale AND every line item has a recorded
+     * positive purchase cost (snapshot or product purchase price fallback).
+     */
+    val hasCompleteCostData: Boolean
+        get() = confirmedInvoices.isNotEmpty() && missingCostItemsCount == 0
+
+    /**
+     * Product Gross Profit across all confirmed sales (excludes delivery charges & general expenses).
+     */
+    val grossMarginDh: Double
+        get() = confirmedInvoices.sumOf { invoiceProfitDh(it) }
+
+    /**
+     * Net Profit = Product Gross Profit - Operating Expenses.
      */
     val netProfitDh: Double
-        get() = totalSalesDh - totalCogsDh - totalExpensesDh
-
-    val grossMarginDh: Double
-        get() = totalSalesDh - totalCogsDh
+        get() = grossMarginDh - totalExpensesDh
 
     val totalInvoicesCount: Int
         get() = confirmedInvoices.size
@@ -168,11 +312,13 @@ data class AllouUiState(
         get() = rawMaterials.filter { it.currentStock <= it.minimumStock }
 
     val totalAlertsCount: Int
-        get() = lowStockProducts.size + lowStockMaterials.size
+        get() = lowStockProducts.size
 
     val inventoryValueDh: Double
-        get() = products.sumOf { it.currentStock * (if (it.purchasePriceDh > 0) it.purchasePriceDh else it.wholesalePriceDh) } +
-            rawMaterials.sumOf { it.currentStock * it.purchaseCostDh }
+        get() = products.sumOf { it.currentStock.coerceAtLeast(0.0) * it.purchasePriceDh.coerceAtLeast(0.0) }
+
+    val productsMissingCostCount: Int
+        get() = products.count { it.purchasePriceDh <= 0.0 }
 
     val dailyProductionQty: Double
         get() = productionBatches.filter { it.productionDate.startsWith(todayPrefix) }.sumOf { it.producedQuantity }
@@ -195,6 +341,12 @@ data class AllouUiState(
 
     val cartSubtotalDh: Double
         get() = cartItems.sumOf { it.lineTotalDh }
+
+    val cartCostDh: Double
+        get() = cartItems.sumOf { it.product.purchasePriceDh * it.quantity }
+
+    val cartProfitDh: Double
+        get() = cartSubtotalDh - cartCostDh
 
     val language: AppLang
         get() = AppLang.fromCode(settings["language"])
@@ -228,7 +380,8 @@ data class AllouUiState(
                 "Merci pour votre confiance en ALLOU FOOD"
             } else {
                 "شكراً لثقتكم في ALLOU FOOD"
-            }
+            },
+            taxRatePercent = settings["tax_rate_percent"]?.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
         )
 
     fun productImagePath(productId: Long): String? = settings["product_image_$productId"]
@@ -270,10 +423,10 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
         repository.roles,
         repository.users,
         repository.categories,
-        repository.products,
+        repository.allProducts,
         repository.rawMaterials
-    ) { roles, users, cats, prods, mats ->
-        CatalogBundle(roles, users, cats, prods, mats)
+    ) { roles, users, cats, allProds, mats ->
+        CatalogBundle(roles, users, cats, allProds.filter { it.isActive == 1 }, allProds, mats)
     }
 
     private val opsFlow = combine(
@@ -332,6 +485,7 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
             users = catalog.users,
             categories = catalog.categories,
             products = catalog.products,
+            allProducts = catalog.allProducts,
             rawMaterials = catalog.rawMaterials,
             customers = ops.customers,
             productionBatches = ops.batches,
@@ -360,7 +514,7 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            repository.ensureSeeded()
+            repository.ensureSeeded(getApplication())
             _localState.update { it.copy(isReady = true) }
         }
     }
@@ -450,15 +604,18 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
                 allowNegativeStock = current.allowNegativeStock
             )
             result.onSuccess { invoice ->
-                val previewItems = items.map { ci ->
-                    InvoiceItemEntity(
-                        invoiceId = invoice.id,
-                        productId = ci.product.id,
-                        quantity = ci.quantity.toDouble(),
-                        unitPriceDh = ci.effectiveUnitPriceDh,
-                        discountDh = 0.0,
-                        lineTotalDh = ci.lineTotalDh
-                    )
+                val previewItems = repository.getInvoiceItemsByInvoiceId(invoice.id).ifEmpty {
+                    items.map { ci ->
+                        InvoiceItemEntity(
+                            invoiceId = invoice.id,
+                            productId = ci.product.id,
+                            quantity = ci.quantity.toDouble(),
+                            unitPriceDh = ci.effectiveUnitPriceDh,
+                            unitCostDh = ci.unitCostDh,
+                            discountDh = 0.0,
+                            lineTotalDh = ci.lineTotalDh
+                        )
+                    }
                 }
                 _localState.update {
                     it.copy(
@@ -647,10 +804,41 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateUser(user: UserEntity, newPassword: String? = null) {
+        viewModelScope.launch {
+            repository.updateUser(user, newPassword).onSuccess {
+                showMessage(msg("تم تحديث المستخدم بنجاح", "Utilisateur mis à jour"))
+            }.onFailure { err ->
+                if (err.message == "LAST_ADMIN_PROTECTED") {
+                    showMessage(
+                        msg(
+                            "لا يمكن إزالة صلاحية آخر مدير نظام",
+                            "Impossible de retirer le dernier administrateur"
+                        )
+                    )
+                } else {
+                    showMessage(err.localizedMessage ?: "Error")
+                }
+            }
+        }
+    }
+
     fun deleteUser(userId: Long) {
         viewModelScope.launch {
-            repository.deleteUser(userId)
-            showMessage(msg("تم حذف المستخدم", "Utilisateur supprimé"))
+            repository.deleteUser(userId).onSuccess {
+                showMessage(msg("تم حذف المستخدم", "Utilisateur supprimé"))
+            }.onFailure { err ->
+                if (err.message == "LAST_ADMIN_PROTECTED") {
+                    showMessage(
+                        msg(
+                            "لا يمكن حذف آخر مدير نظام متبقٍ",
+                            "Impossible de supprimer le dernier administrateur"
+                        )
+                    )
+                } else {
+                    showMessage(err.localizedMessage ?: "Error")
+                }
+            }
         }
     }
 
@@ -807,6 +995,7 @@ class AllouViewModel(application: Application) : AndroidViewModel(application) {
         val users: List<UserEntity>,
         val categories: List<ProductCategoryEntity>,
         val products: List<ProductEntity>,
+        val allProducts: List<ProductEntity>,
         val rawMaterials: List<RawMaterialEntity>
     )
 

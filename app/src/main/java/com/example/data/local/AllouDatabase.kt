@@ -101,6 +101,12 @@ abstract class AllouDatabase : RoomDatabase() {
                         WHERE p.id = invoice_items.product_id
                     )
                     WHERE unit_cost_dh IS NULL
+                      AND EXISTS (
+                          SELECT 1
+                          FROM products p
+                          WHERE p.id = invoice_items.product_id
+                            AND p.purchase_price_dh > 0.0
+                      )
                     """.trimIndent()
                 )
             }

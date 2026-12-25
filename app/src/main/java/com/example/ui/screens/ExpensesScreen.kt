@@ -81,10 +81,22 @@ fun ExpensesScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    PnlLine(tr("إجمالي المبيعات (صافي الخصومات)", "Chiffre d'affaires net"), FormatUtils.formatDh(uiState.totalSalesDh), TextPrimary)
+                    PnlLine(tr("إجمالي مبيعات المنتجات (صافي الخصومات)", "Ventes produits (net remises)"), FormatUtils.formatDh(uiState.totalProductSalesDh), TextPrimary)
                     PnlLine(tr("تكلفة البضاعة المباعة (COGS)", "Coût des ventes (COGS)"), "-${FormatUtils.formatDh(uiState.totalCogsDh)}", TextSecondary)
                     PnlLine(tr("الربح الإجمالي (الهامش)", "Marge brute"), FormatUtils.formatDh(uiState.grossMarginDh), palette.primary, bold = true)
                     PnlLine(tr("المصاريف التشغيلية", "Charges / Dépenses"), "-${FormatUtils.formatDh(uiState.totalExpensesDh)}", AlertRed)
+                    if (uiState.confirmedInvoices.isNotEmpty() && !uiState.hasCompleteCostData) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = tr(
+                                "تنبيه: بيانات تكلفة الشراء غير مكتملة (${uiState.missingCostItemsCount} سطر بدون ثمن شراء).",
+                                "Attention : coût d'achat manquant pour ${uiState.missingCostItemsCount} ligne(s)."
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = AlertRed,
+                            modifier = Modifier.testTag("expenses_incomplete_cost_warning")
+                        )
+                    }
                     HorizontalDivider(color = palette.border, thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -98,9 +110,17 @@ fun ExpensesScreen(
                         )
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
-                                FormatUtils.formatDh(uiState.netProfitDh),
+                                text = if (uiState.confirmedInvoices.isEmpty() || uiState.hasCompleteCostData) {
+                                    FormatUtils.formatDh(uiState.netProfitDh)
+                                } else {
+                                    tr("غير مكتمل", "Incomplet")
+                                },
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
-                                color = if (uiState.netProfitDh >= 0) palette.primary else AlertRed
+                                color = when {
+                                    uiState.confirmedInvoices.isNotEmpty() && !uiState.hasCompleteCostData -> AlertRed
+                                    uiState.netProfitDh >= 0 -> palette.primary
+                                    else -> AlertRed
+                                }
                             )
                         }
                     }

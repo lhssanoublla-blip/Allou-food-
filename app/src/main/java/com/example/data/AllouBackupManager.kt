@@ -506,7 +506,7 @@ object AllouBackupManager {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val unitCost = optNullableDouble(o, "unit_cost_dh")
-                if (unitCost == null) legacyCostFallbackItems++
+                if (unitCost == null || unitCost <= 0.0) legacyCostFallbackItems++
                 invoiceItems.add(
                     InvoiceItemEntity(
                         id = o.optLong("id", 0L),

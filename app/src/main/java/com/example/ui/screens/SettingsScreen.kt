@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.UserEntity
 import com.example.ui.AllouUiState
 import com.example.ui.components.AllouBrandLogo
 import com.example.ui.components.ErpCard
@@ -46,6 +47,7 @@ fun SettingsScreen(
     onAddCategory: (nameAr: String, nameFr: String) -> Unit,
     onDeleteCategory: (Long) -> Unit,
     onAddUser: (fullName: String, username: String, password: String, roleId: Long, phone: String) -> Unit,
+    onUpdateUser: (UserEntity, String?) -> Unit,
     onDeleteUser: (Long) -> Unit,
     onCreateBackup: (onReady: (File) -> Unit) -> Unit,
     onVerifyBackupUri: (Uri, (com.example.data.BackupVerificationReport, String) -> Unit) -> Unit,
@@ -66,6 +68,8 @@ fun SettingsScreen(
     // Dialog states
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var showAddUserDialog by remember { mutableStateOf(false) }
+    var editingUser by remember { mutableStateOf<UserEntity?>(null) }
+    var userToDelete by remember { mutableStateOf<UserEntity?>(null) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var showCleanDemoConfirm by remember { mutableStateOf(false) }
     var showResetTxConfirm by remember { mutableStateOf(false) }
@@ -240,13 +244,28 @@ fun SettingsScreen(
             ) {
                 var prefix by remember(uiState.settings["invoice_prefix"]) { mutableStateOf(uiState.invoicePrefix) }
                 var footer by remember(uiState.settings["invoice_footer"]) { mutableStateOf(uiState.companyInfo.footer) }
+                var vatText by remember(uiState.settings["tax_rate_percent"]) {
+                    mutableStateOf(
+                        if (uiState.companyInfo.taxRatePercent > 0.0) FormatUtils.formatQty(uiState.companyInfo.taxRatePercent) else "0"
+                    )
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text(tr("بادئة رقم الفاتورة", "Préfixe de numérotation")) }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = vatText,
+                        onValueChange = { vatText = FormatUtils.filterDecimalInput(it) },
+                        label = { Text(tr("نسبة الضريبة على القيمة المضافة TVA % (0 = غير مفعلة)", "TVA incluse % (0 = non applicable)")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(value = footer, onValueChange = { footer = it }, label = { Text(tr("رسالة أسفل الفاتورة", "Pied de page facture")) }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth())
                     val invoiceSavedMsg = tr("تم حفظ إعدادات الفاتورة", "Paramètres facture enregistrés")
                     Button(
                         onClick = {
+                            val cleanVat = (FormatUtils.parseDecimal(vatText) ?: 0.0).coerceIn(0.0, 100.0)
                             onUpdateSetting("invoice_prefix", prefix.trim().ifBlank { "INV-2026-" }, null)
+                            onUpdateSetting("tax_rate_percent", if (cleanVat > 0.0) FormatUtils.formatQty(cleanVat) else "0", null)
                             onUpdateSetting("invoice_footer", footer.trim(), invoiceSavedMsg)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primary),
@@ -310,23 +329,65 @@ fun SettingsScreen(
                 subtitle = tr("${uiState.users.size} مستخدم • ${uiState.roles.size} أدوار", "${uiState.users.size} utilisateur(s) • ${uiState.roles.size} rôles")
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val adminCount = remember(uiState.users) {
+                        uiState.users.count { it.roleId == 1L && it.isActive == 1 }
+                    }
                     uiState.users.forEach { user ->
                         val role = uiState.rolesMap[user.roleId]
+                        val isLastAdmin = user.roleId == 1L && user.isActive == 1 && adminCount <= 1
                         Row(
-                            modifier = Modifier.fillMaxWidth().background(SurfaceMuted, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SurfaceMuted, RoundedCornerShape(10.dp))
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(user.fullName, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
-                                Text("@${user.username} • ${role?.nameAr ?: ""}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                            }
-                            if (user.username != "admin") {
-                                IconButton(onClick = { onDeleteUser(user.id) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = tr("حذف", "Supprimer"), tint = AlertRed, modifier = Modifier.size(18.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        user.fullName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                    if (user.roleId == 1L) {
+                                        ErpStatusBadge(tr("مدير", "Admin"), palette.soft, palette.primary)
+                                    }
                                 }
-                            } else {
-                                ErpStatusBadge(tr("مدير", "Admin"), palette.soft, palette.primary)
+                                Text(
+                                    "@${user.username} • ${role?.nameAr ?: ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { editingUser = user },
+                                    modifier = Modifier.testTag("edit_user_${user.username}")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = tr("تعديل المستخدم", "Modifier l'utilisateur"),
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (!isLastAdmin) {
+                                    IconButton(
+                                        onClick = { userToDelete = user },
+                                        modifier = Modifier.testTag("delete_user_${user.username}")
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = tr("حذف", "Supprimer"),
+                                            tint = AlertRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -618,6 +679,132 @@ fun SettingsScreen(
                 ) { Text(tr("حفظ", "Enregistrer")) }
             },
             dismissButton = { TextButton(onClick = { showAddUserDialog = false }) { Text(tr("إلغاء", "Annuler")) } }
+        )
+    }
+
+    // Edit User Dialog
+    editingUser?.let { target ->
+        var fullName by remember(target.id) { mutableStateOf(target.fullName) }
+        var phone by remember(target.id) { mutableStateOf(target.phone.orEmpty()) }
+        var newPassword by remember(target.id) { mutableStateOf("") }
+        var selectedRoleId by remember(target.id) { mutableStateOf(target.roleId) }
+
+        AlertDialog(
+            onDismissRequest = { editingUser = null },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = SurfaceWhite,
+            title = {
+                Text(
+                    tr("تعديل المستخدم", "Modifier l'utilisateur"),
+                    color = palette.primary,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "@${target.username}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = { fullName = it },
+                        label = { Text(tr("الاسم الكامل *", "Nom complet *")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("edit_user_fullname_input")
+                    )
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it },
+                        label = { Text(tr("الهاتف", "Téléphone")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it },
+                        label = { Text(tr("كلمة مرور جديدة (اختياري)", "Nouveau mot de passe (optionnel)")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        uiState.roles.forEach { role ->
+                            FilterChip(
+                                selected = selectedRoleId == role.id,
+                                onClick = { selectedRoleId = role.id },
+                                label = { Text(if (lang == AppLang.FR) role.code else role.nameAr, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (fullName.isNotBlank()) {
+                            onUpdateUser(
+                                target.copy(
+                                    fullName = fullName.trim(),
+                                    phone = phone.trim().ifBlank { null },
+                                    roleId = selectedRoleId
+                                ),
+                                newPassword.ifBlank { null }
+                            )
+                            editingUser = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("edit_user_save_button")
+                ) { Text(tr("حفظ التعديلات", "Enregistrer")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingUser = null }) { Text(tr("إلغاء", "Annuler")) }
+            }
+        )
+    }
+
+    // Delete User Confirmation Dialog
+    userToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { userToDelete = null },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = SurfaceWhite,
+            title = {
+                Text(
+                    tr("حذف المستخدم؟", "Supprimer l'utilisateur ?"),
+                    color = AlertRed,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    tr(
+                        "هل أنت متأكد من حذف الحساب «${target.fullName}» (@${target.username})؟ لن تتأثر الفواتير أو بيانات العملاء.",
+                        "Supprimer le compte « ${target.fullName} » (@${target.username}) ? Les factures et clients restent intacts."
+                    ),
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteUser(target.id)
+                        userToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("confirm_delete_user_button")
+                ) { Text(tr("حذف", "Supprimer")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { userToDelete = null }) { Text(tr("إلغاء", "Annuler")) }
+            }
         )
     }
 

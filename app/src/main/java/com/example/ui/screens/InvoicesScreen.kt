@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.InvoiceEntity
 import com.example.ui.AllouUiState
 import com.example.ui.components.ErpCard
@@ -163,7 +164,12 @@ fun InvoicesScreen(
         }
         HorizontalDivider(color = BorderHairline, thickness = 1.dp)
 
-        // Invoices summary strip
+        // Invoices summary strip (Total Sales + Product Profit for filtered confirmed invoices)
+        val confirmedFiltered = filteredInvoices.filter { it.status == "confirmed" }
+        val filteredSalesTotal = confirmedFiltered.sumOf { it.totalDh }
+        val filteredProductSalesTotal = confirmedFiltered.sumOf { uiState.invoiceProductSalesDh(it) }
+        val filteredProfitTotal = confirmedFiltered.sumOf { uiState.invoiceProfitDh(it) }
+        val filteredHasIncompleteCost = confirmedFiltered.any { !uiState.invoiceHasCompleteCostData(it.id) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -176,12 +182,37 @@ fun InvoicesScreen(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = TextSecondary
             )
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(
-                    text = FormatUtils.formatDh(filteredInvoices.filter { it.status == "confirmed" }.sumOf { it.totalDh }),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = palette.primary
-                )
+            Column(horizontalAlignment = Alignment.End) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = FormatUtils.formatDh(filteredSalesTotal),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TextPrimary
+                    )
+                }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    if (confirmedFiltered.isNotEmpty() && filteredHasIncompleteCost) {
+                        Text(
+                            text = tr("الربح: غير مكتمل", "Bénéfice: incomplet"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = AlertRed,
+                            modifier = Modifier.testTag("invoices_total_profit")
+                        )
+                    } else {
+                        val sign = if (filteredProfitTotal > 0.005) "+" else ""
+                        val totalMarginPct = if (filteredProductSalesTotal > 0.009) (filteredProfitTotal / filteredProductSalesTotal) * 100.0 else 0.0
+                        val pctText = String.format(java.util.Locale.US, "%.1f%%", totalMarginPct)
+                        Text(
+                            text = tr(
+                                "الربح: $sign${FormatUtils.formatDh(filteredProfitTotal)} ($pctText)",
+                                "Bénéfice: $sign${FormatUtils.formatDh(filteredProfitTotal)} ($pctText)"
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = if (filteredProfitTotal >= 0) palette.primary else AlertRed,
+                            modifier = Modifier.testTag("invoices_total_profit")
+                        )
+                    }
+                }
             }
         }
 
@@ -270,6 +301,110 @@ fun InvoicesScreen(
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = AlertRed
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        val profitSummary = uiState.invoiceProfitSummary(inv)
+                        val invoiceCost = profitSummary.totalPurchaseCostDh
+                        val invoiceProductSales = profitSummary.totalSalesDh
+                        val invoiceProfit = profitSummary.totalProfitDh
+                        val hasCompleteCost = profitSummary.hasCompleteCostData
+                        val hasLegacyCost = profitSummary.hasLegacyFallback
+                        if (!isCancelled) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    !hasCompleteCost -> SurfaceMuted
+                                    invoiceProfit >= 0 -> palette.soft
+                                    else -> AlertRedSoft
+                                },
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    when {
+                                        !hasCompleteCost -> BorderStrong
+                                        invoiceProfit >= 0 -> palette.primary.copy(alpha = 0.22f)
+                                        else -> AlertRed.copy(alpha = 0.25f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("invoice_profit_strip_${inv.invoiceNumber}")
+                            ) {
+                                if (!hasCompleteCost) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = tr("حساب الربح غير مكتمل (ثمن الشراء مفقود)", "Calcul incomplet (prix d'achat manquant)"),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = AlertRed
+                                        )
+                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                            Text(
+                                                text = FormatUtils.formatDh(invoiceProductSales),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = tr("إجمالي الشراء", "Achat"),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                color = TextSecondary
+                                            )
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                Text(
+                                                    text = FormatUtils.formatDh(invoiceCost) + if (hasLegacyCost) " *" else "",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary
+                                                )
+                                            }
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = tr("إجمالي البيع", "Vente"),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                color = TextSecondary
+                                            )
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                Text(
+                                                    text = FormatUtils.formatDh(invoiceProductSales),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = TextPrimary
+                                                )
+                                            }
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = tr("إجمالي الربح", "Bénéfice"),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                color = TextSecondary
+                                            )
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                val sign = if (invoiceProfit > 0.005) "+" else ""
+                                                Text(
+                                                    text = "$sign${FormatUtils.formatDh(invoiceProfit)}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = if (invoiceProfit >= 0) palette.primary else AlertRed
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -22,6 +22,9 @@ data class CartItemModel(
     val effectiveUnitPriceDh: Double
         get() = unitPriceOverrideDh ?: if (saleMode == "retail") product.retailPriceDh else product.wholesalePriceDh
 
+    val unitCostDh: Double?
+        get() = product.purchasePriceDh.takeIf { it > 0.0 }
+
     val lineTotalDh: Double
         get() = effectiveUnitPriceDh * quantity
 }
@@ -38,6 +41,7 @@ class AllouRepository(
     val users: Flow<List<UserEntity>> = dao.observeUsers()
     val categories: Flow<List<ProductCategoryEntity>> = dao.observeCategories()
     val products: Flow<List<ProductEntity>> = dao.observeProducts()
+    val allProducts: Flow<List<ProductEntity>> = dao.observeAllProducts()
     val rawMaterials: Flow<List<RawMaterialEntity>> = dao.observeRawMaterials()
     val customers: Flow<List<CustomerEntity>> = dao.observeCustomers()
     val productionBatches: Flow<List<ProductionBatchEntity>> = dao.observeProductionBatches()
@@ -61,13 +65,69 @@ class AllouRepository(
     fun todayDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     private fun currentYear(): String = SimpleDateFormat("yyyy", Locale.US).format(Date())
 
-    suspend fun ensureSeeded() {
+    suspend fun ensureSeeded(context: Context? = null) {
         dao.removeLegacyFakeBaselines()
         if (dao.countRoles() == 0) {
             seedInitialCatalogAndSettings()
         } else {
             // Ensure essential v2 settings exist without overwriting user values
             dao.insertSettings(defaultCompanySettings())
+        }
+        // Replace legacy default admin names ("أحمد علّو" / "ALLOU FOOD Admin") with "أحمد أوبلا"
+        // without overwriting any custom name the owner has already set.
+        val renamedAdmins = dao.replaceLegacyAdminName(DEFAULT_ADMIN_FULL_NAME, nowString())
+        if (renamedAdmins > 0) {
+            logActivity(
+                "ADMIN_NAME_UPDATED",
+                "Replaced legacy admin display name with $DEFAULT_ADMIN_FULL_NAME",
+                "System"
+            )
+        }
+        // Safely repair legacy invoice items whose unit_cost_dh is NULL or <= 0.0
+        // ONLY when the product catalog holds a valid positive purchasePriceDh (> 0.0).
+        // Valid historical snapshots (> 0.0) are NEVER overwritten.
+        backfillMissingInvoiceItemCosts(context)
+    }
+
+    suspend fun getInvoiceItemsByInvoiceId(invoiceId: Long): List<InvoiceItemEntity> =
+        dao.getInvoiceItemsByInvoiceId(invoiceId)
+
+    /**
+     * Safely backfill missing (`NULL`) or invalid (`<= 0.0`) `invoice_items.unit_cost_dh`
+     * from the product catalog's positive `purchase_price_dh`.
+     *
+     * Guarantees:
+     * - Creates an automatic JSON backup BEFORE modifying any record (when [context] is provided).
+     * - Executes atomically inside a single SQLite transaction.
+     * - Never overwrites valid historical snapshots (`unit_cost_dh > 0.0`).
+     * - Leaves items incomplete when the product is missing or lacks a positive purchase cost.
+     * - Never touches selling prices, stock quantities, customer balances, IDs, or payments.
+     */
+    suspend fun backfillMissingInvoiceItemCosts(
+        context: Context? = null,
+        userName: String = "System"
+    ): Int {
+        val pending = dao.countBackfillableInvoiceItems()
+        if (pending <= 0) return 0
+        if (context != null) {
+            runCatching {
+                AllouBackupManager.createJsonBackupFile(
+                    context = context,
+                    dao = dao,
+                    actionLabel = "BACKUP_PRE_COST_BACKFILL"
+                )
+            }
+        }
+        return runAtomic {
+            val updated = dao.backfillMissingInvoiceItemCosts()
+            if (updated > 0) {
+                logActivity(
+                    "COST_SNAPSHOT_BACKFILL",
+                    "Backfilled purchase cost snapshot for $updated invoice item(s) from product catalog",
+                    userName
+                )
+            }
+            updated
         }
     }
 
@@ -115,7 +175,7 @@ class AllouRepository(
 
         dao.insertUsers(
             listOf(
-                UserEntity(1, "ALLOU FOOD Admin", "admin", "local_admin", 1, "+212 661-000001", 1, now)
+                UserEntity(1, DEFAULT_ADMIN_FULL_NAME, "admin", "local_admin", 1, "+212 661-000001", 1, now)
             )
         )
 
@@ -505,13 +565,17 @@ class AllouRepository(
         val invoiceId = dao.insertInvoice(inv)
 
         val items = cartItems.map { ci ->
-            val freshCost = dao.getProductById(ci.product.id)?.purchasePriceDh ?: ci.product.purchasePriceDh
+            val freshProduct = dao.getProductById(ci.product.id)
+            val rawCost = freshProduct?.purchasePriceDh ?: ci.product.purchasePriceDh
+            // Persist positive purchase cost at sale time; never store 0.0 as a valid cost
+            // and never substitute the selling price.
+            val costSnapshot = rawCost.takeIf { it > 0.0 }
             InvoiceItemEntity(
                 invoiceId = invoiceId,
                 productId = ci.product.id,
                 quantity = ci.quantity.toDouble(),
                 unitPriceDh = ci.effectiveUnitPriceDh,
-                unitCostDh = freshCost,
+                unitCostDh = costSnapshot,
                 discountDh = 0.0,
                 lineTotalDh = ci.lineTotalDh
             )
@@ -760,15 +824,39 @@ class AllouRepository(
         id
     }
 
-    suspend fun updateUser(user: UserEntity) {
-        dao.updateUser(user.copy(updatedAt = nowString()))
-        logActivity("USER_EDIT", "Updated user ${user.username}", "Admin")
+    suspend fun updateUser(user: UserEntity, newPassword: String? = null): Result<Unit> = runCatching {
+        val existing = dao.getUserById(user.id)
+        if (existing != null && existing.roleId == 1L && (user.roleId != 1L || user.isActive == 0)) {
+            if (dao.countAdmins() <= 1) {
+                throw IllegalStateException("LAST_ADMIN_PROTECTED")
+            }
+        }
+        val cleanName = user.fullName.trim().ifBlank {
+            throw IllegalArgumentException("Full name cannot be empty")
+        }
+        val passwordHash = if (!newPassword.isNullOrBlank()) sha256(newPassword) else user.passwordHash
+        dao.updateUser(
+            user.copy(
+                fullName = cleanName,
+                passwordHash = passwordHash,
+                phone = user.phone?.trim()?.ifBlank { null },
+                updatedAt = nowString()
+            )
+        )
+        logActivity("USER_EDIT", "Updated user ${user.username} ($cleanName)", "Admin")
     }
 
-    suspend fun deleteUser(userId: Long) {
-        if (userId == 1L) return // Protect primary Admin
+    suspend fun deleteUser(userId: Long): Result<Unit> = runCatching {
+        val target = dao.getUserById(userId) ?: return@runCatching
+        if (target.roleId == 1L && target.isActive == 1 && dao.countAdmins() <= 1) {
+            throw IllegalStateException("LAST_ADMIN_PROTECTED")
+        }
         dao.deleteUserById(userId)
-        logActivity("USER_DELETE", "Deleted user #$userId", "Admin")
+        logActivity("USER_DELETE", "Deleted user ${target.username} (#$userId)", "Admin")
+    }
+
+    companion object {
+        const val DEFAULT_ADMIN_FULL_NAME = "أحمد أوبلا"
     }
 
     // ---- Settings ----

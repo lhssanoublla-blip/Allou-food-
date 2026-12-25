@@ -76,11 +76,9 @@ fun ReportsScreen(
     }
 
     val periodInvoiceIds = remember(periodInvoices) { periodInvoices.map { it.id }.toSet() }
-    val periodSalesDh = periodInvoices.sumOf { it.totalDh }
+    val periodSalesDh = periodInvoices.sumOf { uiState.invoiceProductSalesDh(it) }
     val periodExpDh = periodExpenses.sumOf { it.amountDh }
-    val periodCogsDh = uiState.invoiceItems
-        .filter { periodInvoiceIds.contains(it.invoiceId) }
-        .sumOf { (uiState.productsMap[it.productId]?.purchasePriceDh ?: 0.0) * it.quantity }
+    val periodCogsDh = periodInvoices.sumOf { uiState.invoiceCostDh(it.id) }
     val periodNetProfitDh = periodSalesDh - periodCogsDh - periodExpDh
 
     // Product sales ranking

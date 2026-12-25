@@ -131,26 +131,37 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Text(
-                                    text = FormatUtils.formatDh(uiState.netProfitDh),
+                                    text = if (!hasSales || uiState.hasCompleteCostData) {
+                                        FormatUtils.formatDh(uiState.netProfitDh)
+                                    } else {
+                                        "—"
+                                    },
                                     style = MaterialTheme.typography.displaySmall.copy(
                                         fontWeight = FontWeight.Black,
                                         fontSize = 27.sp
                                     ),
-                                    color = if (uiState.netProfitDh < 0) AlertRed else palette.primary
+                                    color = when {
+                                        hasSales && !uiState.hasCompleteCostData -> AmberTextDark
+                                        uiState.netProfitDh < 0 -> AlertRed
+                                        else -> palette.primary
+                                    }
                                 )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (hasSales) {
-                                    tr(
+                                text = when {
+                                    !hasSales -> tr("لم تُسجل أي معاملات بعد", "Aucune transaction enregistrée")
+                                    !uiState.hasCompleteCostData -> tr(
+                                        "بيانات التكلفة غير مكتملة (${uiState.missingCostItemsCount} سطر بدون ثمن شراء)",
+                                        "Coûts incomplets (${uiState.missingCostItemsCount} ligne(s) sans prix d'achat)"
+                                    )
+                                    else -> tr(
                                         "المبيعات − تكلفة السلع − المصاريف (${FormatUtils.formatDh(uiState.totalExpensesDh)})",
                                         "Ventes − Coût produits − Dépenses (${FormatUtils.formatDh(uiState.totalExpensesDh)})"
                                     )
-                                } else {
-                                    tr("لم تُسجل أي معاملات بعد", "Aucune transaction enregistrée")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.primary.copy(alpha = 0.8f)
+                                color = if (hasSales && !uiState.hasCompleteCostData) AmberTextDark else palette.primary.copy(alpha = 0.8f)
                             )
                         }
                         Box(
@@ -161,9 +172,9 @@ fun DashboardScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                                imageVector = if (hasSales && !uiState.hasCompleteCostData) Icons.Outlined.Info else Icons.AutoMirrored.Filled.TrendingUp,
                                 contentDescription = null,
-                                tint = palette.primary,
+                                tint = if (hasSales && !uiState.hasCompleteCostData) AmberTextDark else palette.primary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -206,12 +217,12 @@ fun DashboardScreen(
                 val stats = listOf(
                     StatSpec(tr("مبيعات اليوم", "Ventes du jour"), FormatUtils.formatDh(uiState.todaySalesDh), null, Icons.Outlined.Today, palette.primary, true) { onOpenSubScreen(MoreSubScreen.INVOICES) },
                     StatSpec(tr("مبيعات الشهر", "Ventes du mois"), FormatUtils.formatDh(uiState.monthlySalesDh), null, Icons.Outlined.CalendarMonth, TextPrimary, true) { onOpenSubScreen(MoreSubScreen.REPORTS) },
+                    StatSpec(tr("الديون والمستحقات", "Créances clients"), FormatUtils.formatDh(uiState.totalReceivablesDh), tr("${uiState.customers.size} زبون", "${uiState.customers.size} client(s)"), Icons.Outlined.AccountBalance, if (uiState.totalReceivablesDh > 0.01) AlertRed else palette.primary, true) { onOpenSubScreen(MoreSubScreen.CUSTOMERS) },
+                    StatSpec(tr("عدد الفواتير", "Nb. Factures"), uiState.totalInvoicesCount.toString(), tr("المجموع: ${FormatUtils.formatWhole(uiState.totalSalesDh)} DH", "Total : ${FormatUtils.formatWhole(uiState.totalSalesDh)} DH"), Icons.AutoMirrored.Outlined.ReceiptLong, TextPrimary, true) { onOpenSubScreen(MoreSubScreen.INVOICES) },
                     StatSpec(tr("إجمالي المبيعات", "Total des ventes"), FormatUtils.formatDh(uiState.totalSalesDh), null, Icons.Outlined.Payments, palette.primary, true) { onOpenSubScreen(MoreSubScreen.INVOICES) },
-                    StatSpec(tr("عدد الفواتير", "Nb. Factures"), uiState.totalInvoicesCount.toString(), if (uiState.totalReceivablesDh > 0) tr("ديون: ${FormatUtils.formatWhole(uiState.totalReceivablesDh)} DH", "Impayé : ${FormatUtils.formatWhole(uiState.totalReceivablesDh)} DH") else null, Icons.AutoMirrored.Outlined.ReceiptLong, TextPrimary, true) { onOpenSubScreen(MoreSubScreen.INVOICES) },
                     StatSpec(tr("عدد المنتجات", "Produits"), uiState.products.size.toString(), tr("${uiState.categories.size} فئات", "${uiState.categories.size} catégories"), Icons.Outlined.Category, TextPrimary, true) { onNavigate(AppTab.PRODUCTS) },
-                    StatSpec(tr("منتجات منخفضة المخزون", "Stock faible"), uiState.lowStockProducts.size.toString(), if (uiState.lowStockMaterials.isNotEmpty()) tr("+ ${uiState.lowStockMaterials.size} مواد أولية", "+ ${uiState.lowStockMaterials.size} matières") else null, Icons.Outlined.WarningAmber, if (uiState.lowStockProducts.isNotEmpty()) AlertRed else palette.primary, true) { onNavigate(AppTab.INVENTORY) },
-                    StatSpec(tr("قيمة المخزون الحالي", "Valeur du stock"), FormatUtils.formatDh(uiState.inventoryValueDh), null, Icons.Outlined.AccountBalanceWallet, TextPrimary, true) { onNavigate(AppTab.INVENTORY) },
-                    StatSpec(tr("الإنتاج اليومي", "Production jour"), "${FormatUtils.formatQty(uiState.dailyProductionQty)} Kg", tr("${uiState.productionBatches.size} دفعات", "${uiState.productionBatches.size} lots"), Icons.Outlined.Factory, TextPrimary, true) { onOpenSubScreen(MoreSubScreen.PRODUCTION) }
+                    StatSpec(tr("منتجات منخفضة المخزون", "Stock faible"), uiState.lowStockProducts.size.toString(), if (uiState.lowStockProducts.isNotEmpty()) tr("تحتاج تزويداً", "À réapprovisionner") else tr("المخزون مستقر", "Stock normal"), Icons.Outlined.WarningAmber, if (uiState.lowStockProducts.isNotEmpty()) AlertRed else palette.primary, true) { onNavigate(AppTab.INVENTORY) },
+                    StatSpec(tr("قيمة المخزون المتاح", "Valeur du stock"), FormatUtils.formatDh(uiState.inventoryValueDh), if (uiState.productsMissingCostCount > 0) tr("${uiState.productsMissingCostCount} بدون ثمن شراء", "${uiState.productsMissingCostCount} sans coût d'achat") else tr("بتكلفة الشراء", "Au prix d'achat"), Icons.Outlined.AccountBalanceWallet, TextPrimary, true) { onNavigate(AppTab.INVENTORY) }
                 )
 
                 val cols = if (isWide) 4 else 2
@@ -382,12 +393,23 @@ fun DashboardScreen(
                             uiState.invoices.take(4).forEach { inv ->
                                 val cust = uiState.customersMap[inv.customerId]?.name ?: tr("زبون مباشر", "Client comptoir")
                                 val cancelled = inv.status == "cancelled"
+                                val invHasCost = uiState.invoiceHasCompleteCostData(inv.id)
+                                val invProfit = uiState.invoiceProfitDh(inv)
+                                val sign = if (invProfit > 0.005) "+" else ""
+                                val profitNote = when {
+                                    cancelled -> tr(" • ملغاة", " • Annulée")
+                                    !invHasCost -> tr(" • بدون تكلفة", " • Coût manquant")
+                                    else -> tr(
+                                        " • الربح: $sign${FormatUtils.formatDh(invProfit)}",
+                                        " • Bén: $sign${FormatUtils.formatDh(invProfit)}"
+                                    )
+                                }
                                 ActivityRowItem(
                                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                                     iconTint = if (cancelled) AlertRed else palette.primary,
                                     iconBg = if (cancelled) AlertRedSoft else palette.soft,
                                     title = "${inv.invoiceNumber} — $cust",
-                                    subtitle = inv.invoiceDate + if (cancelled) tr(" • ملغاة", " • Annulée") else "",
+                                    subtitle = inv.invoiceDate + profitNote,
                                     trailing = FormatUtils.formatDh(inv.totalDh),
                                     trailingColor = if (cancelled) AlertRed else TextPrimary,
                                     onClick = { onOpenInvoice(inv) }

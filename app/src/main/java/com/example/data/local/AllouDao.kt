@@ -31,6 +31,26 @@ interface AllouDao {
     @Update
     suspend fun updateUser(user: UserEntity)
 
+    @Query("SELECT * FROM users WHERE id = :userId LIMIT 1")
+    suspend fun getUserById(userId: Long): UserEntity?
+
+    @Query("SELECT COUNT(*) FROM users WHERE role_id = 1 AND is_active = 1")
+    suspend fun countAdmins(): Int
+
+    @Query(
+        """
+        UPDATE users
+        SET full_name = :newName, updated_at = :updatedAt
+        WHERE username = 'admin'
+          AND (
+            trim(full_name) IN ('أحمد علّو', 'أحمد علو', 'احمد علّو', 'احمد علو', 'ALLOU FOOD Admin')
+            OR full_name LIKE '%علّو%'
+            OR full_name LIKE '%علو%'
+          )
+        """
+    )
+    suspend fun replaceLegacyAdminName(newName: String, updatedAt: String): Int
+
     @Query("DELETE FROM users WHERE id = :userId")
     suspend fun deleteUserById(userId: Long)
 
@@ -56,6 +76,9 @@ interface AllouDao {
     // Products
     @Query("SELECT * FROM products WHERE is_active = 1 ORDER BY id ASC")
     fun observeProducts(): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products ORDER BY id ASC")
+    fun observeAllProducts(): Flow<List<ProductEntity>>
 
     @Query("SELECT * FROM products ORDER BY id ASC")
     suspend fun getAllProductsOnce(): List<ProductEntity>
@@ -194,6 +217,35 @@ interface AllouDao {
     @Query("SELECT * FROM invoice_items WHERE invoice_id = :invoiceId")
     suspend fun getInvoiceItemsByInvoiceId(invoiceId: Long): List<InvoiceItemEntity>
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM invoice_items ii
+        INNER JOIN products p ON p.id = ii.product_id
+        WHERE (ii.unit_cost_dh IS NULL OR ii.unit_cost_dh <= 0.0)
+          AND p.purchase_price_dh > 0.0
+        """
+    )
+    suspend fun countBackfillableInvoiceItems(): Int
+
+    @Query(
+        """
+        UPDATE invoice_items
+        SET unit_cost_dh = (
+            SELECT p.purchase_price_dh
+            FROM products p
+            WHERE p.id = invoice_items.product_id
+        )
+        WHERE (unit_cost_dh IS NULL OR unit_cost_dh <= 0.0)
+          AND EXISTS (
+              SELECT 1
+              FROM products p
+              WHERE p.id = invoice_items.product_id
+                AND p.purchase_price_dh > 0.0
+          )
+        """
+    )
+    suspend fun backfillMissingInvoiceItemCosts(): Int
+
     @Query("SELECT * FROM payments ORDER BY id DESC")
     fun observePayments(): Flow<List<PaymentEntity>>
 
@@ -319,7 +371,7 @@ interface AllouDao {
             (SELECT COUNT(*) FROM raw_materials WHERE is_active = 1 AND current_stock <= minimum_stock) AS low_raw_materials_count,
             (SELECT COUNT(*) FROM products WHERE is_active = 1) AS total_products,
             (SELECT COALESCE(SUM(current_stock), 0) FROM products WHERE is_active = 1) AS products_stock_qty,
-            (SELECT COALESCE(SUM(current_stock * CASE WHEN purchase_price_dh > 0 THEN purchase_price_dh ELSE wholesale_price_dh END), 0) FROM products WHERE is_active = 1) AS products_value_dh,
+            (SELECT COALESCE(SUM(current_stock * CASE WHEN purchase_price_dh > 0 THEN purchase_price_dh ELSE 0 END), 0) FROM products WHERE is_active = 1) AS products_value_dh,
             (SELECT COUNT(*) FROM products WHERE is_active = 1 AND current_stock <= 0) AS out_of_stock_products_count,
             (SELECT COUNT(*) FROM invoices WHERE invoice_type = 'sale' AND status = 'confirmed') AS total_orders_count,
             (SELECT COALESCE(SUM(total_dh), 0) FROM invoices WHERE invoice_type = 'sale' AND status = 'confirmed') AS delivered_revenue_dh,

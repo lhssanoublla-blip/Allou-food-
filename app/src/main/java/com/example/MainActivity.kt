@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
 import com.example.ui.AllouUiState
 import com.example.ui.AllouViewModel
 import com.example.ui.AppTab
@@ -43,6 +44,9 @@ import com.example.ui.util.tr
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must execute before setContent, ViewModels, or any Firebase AI call so
+        // debug App Check intent extras are persisted synchronously.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val viewModel: AllouViewModel = viewModel()
@@ -102,6 +106,7 @@ fun AllouFoodApp(
 
     val (topTitle, topSubtitle) = when {
         uiState.currentTab == AppTab.MORE && uiState.moreSubScreen != MoreSubScreen.NONE -> when (uiState.moreSubScreen) {
+            MoreSubScreen.AI_ASSISTANT -> tr("المساعد الذكي (Gemini)", "Assistant IA (Gemini)") to tr("تحليل مباشر من أرقامك الحقيقية", "Analyse en direct de vos données")
             MoreSubScreen.INVOICES -> tr("إدارة الفواتير", "Factures") to tr("طباعة 80mm / A4 وسجل الفواتير", "80mm / A4 & historique")
             MoreSubScreen.CUSTOMERS -> tr("الزبناء والديون", "Clients & Créances") to tr("كشف الحساب والدفعات", "Relevés & paiements")
             MoreSubScreen.EXPENSES -> tr("المصاريف والأرباح", "Dépenses & P&L") to tr("حساب صافي الربح الحقيقي", "Bénéfice net réel")
@@ -207,6 +212,10 @@ fun AllouFoodApp(
                         }
                     } else if (isSubScreenOpen) {
                         when (uiState.moreSubScreen) {
+                            MoreSubScreen.AI_ASSISTANT -> AiAssistantScreen(
+                                uiState = uiState,
+                                onShowMessage = { viewModel.showMessage(it) }
+                            )
                             MoreSubScreen.INVOICES -> InvoicesScreen(
                                 uiState = uiState,
                                 onOpenReceipt = { viewModel.openReceiptPreview(it) },
@@ -246,6 +255,9 @@ fun AllouFoodApp(
                                 onDeleteCategory = { viewModel.deleteCategory(it) },
                                 onAddUser = { full, user, pass, role, phone ->
                                     viewModel.addUser(full, user, pass, role, phone)
+                                },
+                                onUpdateUser = { user, newPass ->
+                                    viewModel.updateUser(user, newPass)
                                 },
                                 onDeleteUser = { viewModel.deleteUser(it) },
                                 onCreateBackup = { cb -> viewModel.createBackup(cb) },
@@ -418,7 +430,7 @@ fun AllouFoodApp(
             receipt = receipt,
             company = uiState.companyInfo,
             customer = uiState.customersMap[receipt.invoice.customerId],
-            productsMap = uiState.productsMap,
+            productsMap = uiState.allProductsMap,
             onDismiss = { viewModel.closeReceiptPreview() },
             onPrinted = { invId -> viewModel.recordInvoicePrinted(invId) },
             onShowMessage = { msg -> viewModel.showMessage(msg) }

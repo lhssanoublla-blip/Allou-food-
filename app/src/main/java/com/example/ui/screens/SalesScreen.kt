@@ -43,6 +43,7 @@ import com.example.ui.util.FormatUtils
 import com.example.ui.util.LocalAppLang
 import com.example.ui.util.ProductThumbImage
 import com.example.ui.util.tr
+import java.util.Locale
 
 @Composable
 fun SalesScreen(
@@ -523,6 +524,16 @@ fun SalesScreen(
                         HorizontalDivider(color = BorderStrong, modifier = Modifier.padding(vertical = 4.dp))
                         SummaryPair(tr("المجموع النهائي", "TOTAL NET"), FormatUtils.formatDh(finalTotal), bold = true, valueColor = palette.primary)
                         SummaryPair(tr("الباقي (ذمة)", "Reste dû"), FormatUtils.formatDh(remaining), bold = remaining > 0.009, valueColor = if (remaining > 0.009) AlertRed else TextSecondary)
+                        val estProfit = finalTotal - uiState.cartCostDh
+                        val estMarginPct = if (finalTotal > 0.009) (estProfit / finalTotal) * 100.0 else 0.0
+                        val estSign = if (estProfit > 0.005) "+" else ""
+                        HorizontalDivider(color = BorderHairline, modifier = Modifier.padding(vertical = 4.dp))
+                        SummaryPair(
+                            label = tr("هامش الربح المتوقع (داخلي)", "Marge estimée (interne)"),
+                            value = "$estSign${FormatUtils.formatDh(estProfit)} (${String.format(Locale.US, "%.1f%%", estMarginPct)})",
+                            bold = true,
+                            valueColor = if (estProfit >= 0.0) palette.primary else AlertRed
+                        )
                     }
 
                     Button(
